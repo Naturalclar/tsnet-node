@@ -173,8 +173,10 @@ test("close() shuts down a node that only whois() started", async () => {
   // No up(): whois starts the node through its LocalAPI client.
   await c.whois(a.tailscaleIPs()[0]).catch(() => {});
   const ip = await waitFor(() => peerIP(a, "node-c"));
-  // While node-c runs, its netstack refuses a closed port at once.
-  assert.equal(await probe(b, `${ip}:9`), "refused");
+  // While node-c runs, its netstack refuses a closed port. The first dials can
+  // time out while the path between the nodes is still being set up (seen on
+  // macOS CI), so keep probing until it answers.
+  await waitFor(async () => ((await probe(b, `${ip}:9`)) === "refused" ? true : undefined), 30_000);
   c.close();
   // Once closed, nothing answers: the dial just hangs.
   assert.equal(await probe(b, `${ip}:9`), "no answer");
