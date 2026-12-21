@@ -1,5 +1,6 @@
 import net from "node:net";
-import { c, callAsync, cstr } from "./native.ts";
+import readline from "node:readline";
+import { c, callAsync, cstr, takeCString } from "./native.ts";
 import { TsnetError } from "./errors.ts";
 import { TsnetListener } from "./listener.ts";
 
@@ -11,13 +12,40 @@ export interface TsnetOptions {
   authKey?: string;
   controlURL?: string;
   ephemeral?: boolean;
-  /** fd to write Go logs to; -1 (default) discards them. */
+  /** Tags to request for this node, e.g. ["tag:agent-duet"] (tsnet.Server.AdvertiseTags). */
+  advertiseTags?: string[];
+  /**
+   * Receives tsnet's log lines. kind "user" is tsnet.Server.UserLogf (e.g. the
+   * interactive login URL); "debug" is the backend's detailed Logf. Lines are
+   * dropped if the event loop falls far behind. Errors thrown here are reported
+   * with process.emitWarning, not rethrown.
+   * Default: "user" lines go to stderr, "debug" lines are dropped.
+   */
+  logger?: (line: string, kind: "user" | "debug") => void;
+  /** fd to write all Go logs to instead of `logger`; -1 discards them all. */
   logFd?: number;
 }
 
+/**
+ * Stop tsnet from uploading logs to Tailscale's log service (log.tailscale.com),
+ * like TS_NO_LOGS_NO_SUPPORT=true. Process-wide; call before up(). Tailscale
+ * support can't see this node's logs afterwards.
+ */
+const defaultLogger = (line: string, kind: "user" | "debug") => {
+  if (kind === "user") process.stderr.write(`tsnet: ${line}\n`);
+};
+
+export function disableLogUpload(): void {
+  c.setNoLogsNoSupport();
+}
+
+/** apitype.WhoIsResponse, trimmed to the fields most callers need. */
 export interface WhoIsResult {
-  node: { Name: string; Tags?: string[]; [k: string]: unknown };
-  userProfile: { LoginName: string; DisplayName: string; [k: string]: unknown };
+  // Use StableID to identify a node: ID is an int64 in Go and loses precision above 2^53 in JS.
+  node: { ID: number; StableID: string; Name: string; Addresses: string[]; Tags?: string[]; [k: string]: unknown };
+  // UserProfile.ID is also an int64; compare users by LoginName.
+  userProfile: { ID: number; LoginName: string; DisplayName: string; [k: string]: unknown };
+  capMap?: Record<string, unknown[]>;
   raw: unknown;
 }
 
@@ -27,10 +55,21 @@ type Network = "tcp" | "tcp4" | "tcp6" | "udp" | "udp4" | "udp6";
 export class TsnetServer {
   readonly sd: number;
   #closed = false;
+  #logSocket?: net.Socket;
   #loopback?: { addr: string; proxyCred: string; localAPICred: string };
 
   constructor(opts: TsnetOptions = {}) {
     this.sd = c.new();
+    try {
+      this.#configure(opts);
+    } catch (e) {
+      c.close(this.sd); // don't leave the Go-side server behind
+      this.#logSocket?.destroy();
+      throw e;
+    }
+  }
+
+  #configure(opts: TsnetOptions): void {
     const set = (rc: number, op: string) => {
       if (rc !== 0) throw this.error(op);
     };
@@ -39,7 +78,23 @@ export class TsnetServer {
     if (opts.authKey) set(c.setAuthKey(this.sd, opts.authKey), "set_authkey");
     if (opts.controlURL) set(c.setControlURL(this.sd, opts.controlURL), "set_control_url");
     if (opts.ephemeral) set(c.setEphemeral(this.sd, 1), "set_ephemeral");
-    set(c.setLogFd(this.sd, opts.logFd ?? -1), "set_logfd");
+    if (opts.advertiseTags?.length) set(c.setAdvertiseTags(this.sd, opts.advertiseTags.join(",")), "set_advertise_tags");
+    if (opts.logFd !== undefined) {
+      set(c.setLogFd(this.sd, opts.logFd), "set_logfd");
+      return;
+    }
+    const out = [0];
+    set(c.logPipe(this.sd, out), "log_pipe");
+    this.#logSocket = new net.Socket({ fd: out[0], readable: true, writable: false });
+    this.#logSocket.unref();
+    const logger = opts.logger ?? defaultLogger;
+    readline.createInterface({ input: this.#logSocket }).on("line", (l) => {
+      try {
+        logger(l.slice(2), l.startsWith("U ") ? "user" : "debug");
+      } catch (e) {
+        process.emitWarning(`tsnet-node: logger threw: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    });
   }
 
   /** Build a TsnetError carrying the library's last error message. */
@@ -63,6 +118,16 @@ export class TsnetServer {
   listen(network: Network, addr: string): TsnetListener {
     const out = [0];
     if (c.listen(this.sd, network, addr, out) !== 0) throw this.error("listen");
+    return new TsnetListener(out[0], (op) => this.error(op));
+  }
+
+  /**
+   * Listen with TLS using the node's tailnet HTTPS certificate (tsnet.Server.ListenTLS).
+   * Needs MagicDNS and HTTPS enabled for the tailnet. TCP only.
+   */
+  async listenTLS(network: "tcp", addr: string): Promise<TsnetListener> {
+    const out = [0];
+    if ((await callAsync(c.listenTLS, this.sd, network, addr, out)) !== 0) throw this.error("listen_tls");
     return new TsnetListener(out[0], (op) => this.error(op));
   }
 
@@ -105,8 +170,10 @@ export class TsnetServer {
 
   /** Who is this tailnet peer? addr is an IP or IP:port (local.Client.WhoIs). */
   async whois(addr: string): Promise<WhoIsResult> {
-    const raw = (await this.localAPI(`whois?addr=${encodeURIComponent(addr)}`)) as any;
-    return { node: raw.Node, userProfile: raw.UserProfile, raw };
+    const out: unknown[] = [null];
+    if ((await callAsync(c.whois, this.sd, addr, out)) !== 0) throw this.error("whois");
+    const raw = JSON.parse(takeCString(out[0]) ?? "null");
+    return { node: raw.Node, userProfile: raw.UserProfile, capMap: raw.CapMap ?? undefined, raw };
   }
 
   status(): Promise<unknown> {
@@ -117,6 +184,7 @@ export class TsnetServer {
     if (this.#closed) return;
     this.#closed = true;
     c.close(this.sd);
+    this.#logSocket?.destroy();
   }
 
   [Symbol.dispose](): void {

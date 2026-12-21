@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -43,6 +44,8 @@ type server struct {
 	s       *tsnet.Server
 	lastErr string
 	started bool
+	// closeLogs stops the log writer set up by TsnetLogPipe (tsnet-node).
+	closeLogs func()
 }
 
 func getServer(sd C.int) *server {
@@ -154,15 +157,17 @@ func TsnetClose(sd C.int) C.int {
 
 	// TODO: cancel Up
 	// TODO: close related listeners / conns.
-	if !s.started {
-		// Server was never started, nothing to close.
-		return 0
+	//
+	// tsnet-node: always call Close. Several paths start the server without
+	// setting s.started (LocalClient, ListenTLS, a failed Up or Dial, Loopback),
+	// and tsnet.Server.Close is safe on a server that never started.
+	err := s.s.Close()
+	if s.closeLogs != nil {
+		s.closeLogs()
 	}
-	if err := s.s.Close(); err != nil {
-		s.s.Logf("tailscale_close: failed with %v", err)
+	if err != nil && !errors.Is(err, net.ErrClosed) {
 		return -1
 	}
-
 	return 0
 }
 
@@ -233,6 +238,12 @@ func TsnetListen(sd C.int, network, addr *C.char, listenerOut *C.int) C.int {
 	if err != nil {
 		return s.recErr(err)
 	}
+	return serveListener(s, ln, listenerOut)
+}
+
+// serveListener hands ln to C as one end of a socketpair (see TsnetListen).
+// tsnet-node: split out of TsnetListen so TsnetListenTLS can share it.
+func serveListener(s *server, ln net.Listener, listenerOut *C.int) C.int {
 	s.started = true
 
 	// The tailscale_listener we return to C is one side of a socketpair(2).
@@ -588,6 +599,9 @@ func TsnetSetLogFD(sd, fd C.int) C.int {
 	}
 	if fd == -1 {
 		s.s.Logf = logger.Discard
+		// tsnet-node: also silence UserLogf, which otherwise falls back to
+		// log.Printf (stderr). Callers that want the login URL use TsnetLogPipe.
+		s.s.UserLogf = logger.Discard
 		return 0
 	}
 	f := os.NewFile(uintptr(fd), "logfd")
@@ -595,6 +609,8 @@ func TsnetSetLogFD(sd, fd C.int) C.int {
 		fmt.Fprintf(f, format, args...)
 		fmt.Fprintf(f, "\n")
 	}
+	// tsnet-node: send UserLogf (e.g. the login URL) to the same fd.
+	s.s.UserLogf = s.s.Logf
 	return 0
 }
 

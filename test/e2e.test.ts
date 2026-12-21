@@ -9,13 +9,14 @@ import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
-import { TsnetServer, TsnetError } from "../src/index.ts";
+import { TsnetServer, TsnetError, disableLogUpload } from "../src/index.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 let control: ChildProcess;
 let controlURL: string;
 let a: TsnetServer;
 let b: TsnetServer;
+const logLines: { line: string; kind: string }[] = [];
 const tmp = (p: string) => fs.mkdtempSync(path.join(os.tmpdir(), p));
 
 before(async () => {
@@ -27,8 +28,14 @@ before(async () => {
     control.once("exit", (code) => reject(new Error(`fakecontrol exited ${code}`)));
     control.once("error", reject);
   });
-  a = new TsnetServer({ controlURL, hostname: "node-a", dir: tmp("tsnet-a-") });
-  b = new TsnetServer({ controlURL, hostname: "node-b", dir: tmp("tsnet-b-") });
+  disableLogUpload();
+  a = new TsnetServer({
+    controlURL,
+    hostname: "node-a",
+    dir: tmp("tsnet-a-"),
+    logger: (line, kind) => logLines.push({ line, kind }),
+  });
+  b = new TsnetServer({ controlURL, hostname: "node-b", dir: tmp("tsnet-b-"), advertiseTags: ["tag:test"] });
   await Promise.all([a.up(), b.up()]);
 });
 
@@ -52,7 +59,7 @@ test("HTTP over the tailnet, with WhoIs of the caller", async () => {
     const peer = (req.socket as any).tsnetRemoteAddr as string;
     const who = await a.whois(peer);
     res.setHeader("content-type", "application/json");
-    res.end(JSON.stringify({ path: req.url, peer, node: who.node.Name }));
+    res.end(JSON.stringify({ path: req.url, peer, node: who.node.Name, tags: who.node.Tags }));
   });
   ln.attach(server);
   try {
@@ -69,6 +76,7 @@ test("HTTP over the tailnet, with WhoIs of the caller", async () => {
     assert.equal(got.path, "/mcp");
     assert.equal(got.peer, b.tailscaleIPs()[0]);
     assert.match(got.node, /^node-b(\.|$)/);
+    assert.deepEqual(got.tags, ["tag:test"]);
   } finally {
     ln.close();
     server.close();
@@ -116,3 +124,110 @@ test("closing a listener ends its for-await loop", async () => {
 test("a bad listen address throws TsnetError", () => {
   assert.throws(() => a.listen("tcp", "not-an-address"), TsnetError);
 });
+
+test("dial a peer by its MagicDNS name", async () => {
+  const ln = a.listen("tcp", ":7002");
+  void (async () => {
+    for await (const { socket } of ln) socket.end("hello from a");
+  })();
+  try {
+    for (const name of ["node-a", "node-a.tail-scale.ts.net"]) {
+      const sock = await b.dial("tcp", `${name}:7002`);
+      const text = await new Promise<string>((resolve, reject) => {
+        let d = "";
+        sock.setEncoding("utf8").on("data", (x) => (d += x)).on("end", () => resolve(d)).on("error", reject);
+      });
+      assert.equal(text, "hello from a", name);
+    }
+  } finally {
+    ln.close();
+  }
+});
+
+test("whois of an unknown address throws TsnetError", async () => {
+  await assert.rejects(a.whois("100.100.100.100"), TsnetError);
+});
+
+// A TLS handshake needs a real certificate (ACME via the control server), which the
+// fake tailnet can't issue, so this only checks the listener opens and closes.
+// The handshake is checked on a real tailnet in M4.
+test("listenTLS opens and closes a listener", async () => {
+  const ln = await a.listenTLS("tcp", ":443");
+  assert.equal(typeof ln.fd, "number");
+  ln.close();
+  assert.ok(ln.closed);
+});
+
+test("logger receives tsnet's log lines", () => {
+  assert.ok(logLines.length > 0, "no log lines");
+  assert.ok(logLines.some((l) => l.kind === "debug"));
+  assert.ok(logLines.every((l) => !l.line.includes("\n")));
+});
+
+test("an invalid tag is rejected in the constructor", () => {
+  assert.throws(() => new TsnetServer({ controlURL, advertiseTags: ["agent-duet"] }), TsnetError);
+});
+
+test("close() shuts down a node that only whois() started", async () => {
+  const c = new TsnetServer({ controlURL, hostname: "node-c", dir: tmp("tsnet-c-"), logFd: -1 });
+  // No up(): whois starts the node through its LocalAPI client.
+  await c.whois(a.tailscaleIPs()[0]).catch(() => {});
+  const ip = await waitFor(() => peerIP(a, "node-c"));
+  // While node-c runs, its netstack refuses a closed port. The first dials can
+  // time out while the path between the nodes is still being set up (seen on
+  // macOS CI), so keep probing until it answers.
+  await waitFor(async () => ((await probe(b, `${ip}:9`)) === "refused" ? true : undefined), 30_000);
+  c.close();
+  // Once closed, nothing answers: the dial just hangs.
+  assert.equal(await probe(b, `${ip}:9`), "no answer");
+});
+
+test("a logger that throws doesn't crash the process", async () => {
+  const warnings: string[] = [];
+  const onWarning = (w: Error) => warnings.push(w.message);
+  process.on("warning", onWarning);
+  const s = new TsnetServer({
+    controlURL,
+    hostname: "node-d",
+    dir: tmp("tsnet-d-"),
+    logger: () => {
+      throw new Error("boom");
+    },
+  });
+  try {
+    await s.up();
+    await new Promise((r) => setTimeout(r, 50));
+    assert.ok(warnings.some((w) => w.includes("logger threw: boom")));
+  } finally {
+    s.close();
+    process.off("warning", onWarning);
+  }
+});
+
+async function waitFor<T>(fn: () => T | undefined | Promise<T | undefined>, ms = 5_000): Promise<T> {
+  const end = Date.now() + ms;
+  for (;;) {
+    const v = await fn();
+    if (v !== undefined) return v;
+    if (Date.now() > end) throw new Error("timed out");
+    await new Promise((r) => setTimeout(r, 100));
+  }
+}
+
+async function peerIP(s: TsnetServer, host: string): Promise<string | undefined> {
+  const st = (await s.status()) as { Peer?: Record<string, { HostName: string; TailscaleIPs: string[] }> };
+  return Object.values(st.Peer ?? {}).find((p) => p.HostName === host)?.TailscaleIPs[0];
+}
+
+/** Dial with a short deadline: "refused" if the peer answered, "no answer" if it timed out. */
+async function probe(s: TsnetServer, addr: string): Promise<"connected" | "refused" | "no answer"> {
+  const timeout = new Promise<"no answer">((r) => setTimeout(() => r("no answer"), 3_000).unref());
+  const dial = s.dial("tcp", addr).then(
+    (sock) => {
+      sock.destroy();
+      return "connected" as const;
+    },
+    () => "refused" as const,
+  );
+  return Promise.race([dial, timeout]);
+}
