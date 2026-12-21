@@ -31,7 +31,6 @@
     "release:publish": "node scripts/publish-from-ci.mjs"
   },
   "dependencies": {
-    "koffi": "^2.16.4",
     "undici": "^7.30.5"
   },
   "devDependencies": {

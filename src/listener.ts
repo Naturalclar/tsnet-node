@@ -1,5 +1,5 @@
 import net from "node:net";
-import { c, callAsync, cstr, SHUT_RDWR } from "./native.ts";
+import { c } from "./native.ts";
 import { TsnetError } from "./errors.ts";
 
 export interface AcceptedConn {
@@ -26,20 +26,18 @@ export class TsnetListener implements AsyncIterable<AcceptedConn> {
 
   async accept(): Promise<AcceptedConn> {
     if (this.#closed) throw new TsnetError("accept", "listener closed");
-    const out = [0];
-    const call = callAsync(c.accept, this.fd, out);
+    const call = c.accept(this.fd);
     this.#pending = call;
-    let rc: number;
+    let connFd: number;
     try {
-      rc = await call;
+      connFd = await call;
+    } catch {
+      throw this.#closed ? new TsnetError("accept", "listener closed") : this.#errmsg("accept");
     } finally {
       this.#pending = undefined;
     }
-    if (rc !== 0) throw this.#closed ? new TsnetError("accept", "listener closed") : this.#errmsg("accept");
-    const connFd = out[0];
-    const buf = Buffer.alloc(64);
-    c.remoteAddr(this.fd, connFd, buf, buf.length);
-    return { socket: new net.Socket({ fd: connFd, readable: true, writable: true }), remoteAddr: cstr(buf) };
+    const remoteAddr = c.remoteAddr(this.fd, connFd);
+    return { socket: new net.Socket({ fd: connFd, readable: true, writable: true }), remoteAddr };
   }
 
   async *[Symbol.asyncIterator](): AsyncIterator<AcceptedConn> {
@@ -72,7 +70,7 @@ export class TsnetListener implements AsyncIterable<AcceptedConn> {
   close(): void {
     if (this.#closed) return;
     this.#closed = true;
-    c.shutdownFd(this.fd, SHUT_RDWR);
+    c.shutdownFd(this.fd);
     const pending = this.#pending;
     if (pending) void pending.catch(() => {}).finally(() => c.closeFd(this.fd));
     else c.closeFd(this.fd);

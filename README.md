@@ -3,7 +3,8 @@
 Tailscale's [tsnet](https://pkg.go.dev/tailscale.com/tsnet) for Node.js / TypeScript:
 run a tailnet node inside your Node process, then `listen`, `dial` and `whois` without
 `tailscaled`. Built on [libtailscale](https://github.com/tailscale/libtailscale)
-(Go `-buildmode=c-shared`), called through [koffi](https://koffi.dev).
+(Go `-buildmode=c-shared`) with a small Node-API binding (`go/napi.c`) compiled into the
+same library, so there are no native npm dependencies.
 
 Status: M3 (HTTP helpers, AbortSignal, per-OS packages). Linux and macOS, Node >= 22.18. Not published to npm.
 
@@ -53,7 +54,10 @@ go to stderr and debug lines are dropped. Logging never blocks tsnet: if the eve
 far behind, lines are dropped.
 
 Connections come back from Go as socketpair fds and are wrapped in ordinary
-`net.Socket`s, so data moves through Node's normal I/O. Only setup calls cross the FFI.
+`net.Socket`s, so data moves through Node's normal I/O. Only setup calls cross into Go.
+Blocking calls (`up`, `dial`, `listenTLS`, accept, `whois`) run as Node-API async work on
+the libuv threadpool (4 threads unless `UV_THREADPOOL_SIZE` says otherwise); each open
+listener keeps one of them busy while it waits for a connection.
 
 ## Develop
 
@@ -91,7 +95,7 @@ Nothing is published yet.
 - M2 Go additions: `advertiseTags`, direct WhoIs, `listenTLS`, `logger`, `disableLogUpload` (done; TLS handshake untested until M4)
 - M3 API and packaging: `fetch` / `httpAgent`, AbortSignal, async `close()`, per-platform packages (done; CI builds and tests linux-x64, linux-arm64, darwin-arm64 and darwin-x64)
 - M4 real tailnet check on the Mac mini (done: joined as a tagged node and called an MCP server over HTTPS; server-side `listenTLS` still unchecked)
-- M5 if needed: replace koffi with an N-API addon
+- M5 replace koffi with an N-API binding compiled into the Go library (done)
 
 ## Releasing
 

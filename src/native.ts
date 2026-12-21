@@ -1,7 +1,8 @@
-// Loads the Go c-shared library (see ../go) and declares its C functions with koffi.
-import koffi from "koffi";
+// Loads the Go c-shared library (see ../go). go/napi.c makes the same file a
+// Node-API addon, so it is loaded with process.dlopen and needs no FFI package.
 import fs from "node:fs";
 import { createRequire } from "node:module";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -33,67 +34,61 @@ if (process.platform !== "linux" && process.platform !== "darwin") {
   throw new Error(`tsnet-node: unsupported platform ${process.platform} (Linux and macOS only)`);
 }
 
-const lib = koffi.load(resolveLibraryPath());
-const libc = koffi.load(process.platform === "darwin" ? "libSystem.B.dylib" : "libc.so.6");
-
-export const c = {
-  new: lib.func("int tailscale_new()"),
-  start: lib.func("int tailscale_start(int sd)"),
-  up: lib.func("int tailscale_up(int sd)"),
-  close: lib.func("int tailscale_close(int sd)"),
-  setDir: lib.func("int tailscale_set_dir(int sd, const char *dir)"),
-  setHostname: lib.func("int tailscale_set_hostname(int sd, const char *hostname)"),
-  setAuthKey: lib.func("int tailscale_set_authkey(int sd, const char *authkey)"),
-  setControlURL: lib.func("int tailscale_set_control_url(int sd, const char *url)"),
-  setEphemeral: lib.func("int tailscale_set_ephemeral(int sd, int ephemeral)"),
-  setLogFd: lib.func("int tailscale_set_logfd(int sd, int fd)"),
-  getIps: lib.func("int tailscale_getips(int sd, _Out_ uint8_t *buf, size_t buflen)"),
-  dial: lib.func("int tailscale_dial(int sd, const char *network, const char *addr, _Out_ int *conn)"),
-  listen: lib.func("int tailscale_listen(int sd, const char *network, const char *addr, _Out_ int *ln)"),
-  accept: lib.func("int tailscale_accept(int ln, _Out_ int *conn)"),
-  remoteAddr: lib.func("int tailscale_getremoteaddr(int ln, int conn, _Out_ uint8_t *buf, size_t buflen)"),
-  loopback: lib.func(
-    "int tailscale_loopback(int sd, _Out_ uint8_t *addr, size_t addrlen, _Out_ uint8_t *proxy, _Out_ uint8_t *localapi)",
-  ),
-  errmsg: lib.func("int tailscale_errmsg(int sd, _Out_ uint8_t *buf, size_t buflen)"),
-  // tsnet-node additions (go/tsnet_node.go)
-  setAdvertiseTags: lib.func("int TsnetSetAdvertiseTags(int sd, const char *csv)"),
-  whois: lib.func("int TsnetWhoIs(int sd, const char *addr, _Out_ void **json)"),
-  free: lib.func("void TsnetFree(void *p)"),
-  listenTLS: lib.func("int TsnetListenTLS(int sd, const char *network, const char *addr, _Out_ int *ln)"),
-  logPipe: lib.func("int TsnetLogPipe(int sd, _Out_ int *fd)"),
-  setNoLogsNoSupport: lib.func("void TsnetSetNoLogsNoSupport()"),
-  upOp: lib.func("int TsnetUpOp(int sd, long long id, _Out_ uint8_t *err, size_t errlen)"),
-  dialOp: lib.func(
-    "int TsnetDialOp(int sd, const char *network, const char *addr, long long id, _Out_ int *conn, _Out_ uint8_t *err, size_t errlen)",
-  ),
-  cancelOp: lib.func("int TsnetCancelOp(int sd, long long id)"),
-  closeAsync: lib.func("int TsnetCloseAsync(int sd, _Out_ int *fd)"),
-  closeFd: libc.func("int close(int fd)"),
-  shutdownFd: libc.func("int shutdown(int fd, int how)"),
-};
-
-/** shutdown(2) SHUT_RDWR is 2 on Linux and macOS. */
-export const SHUT_RDWR = 2;
-
-/** Run a blocking C call on the libuv threadpool so the event loop keeps running. */
-export function callAsync(fn: any, ...args: unknown[]): Promise<number> {
-  return new Promise((resolve, reject) =>
-    fn.async(...args, (err: unknown, res: number) => (err ? reject(err) : resolve(res))),
-  );
+/**
+ * The functions go/napi.c exports. Calls that fail return -1 or null (read the
+ * message with errmsg), except the Promise ones, which reject with an Error
+ * whose message is the library's error text and whose `code` is its return code.
+ */
+export interface Native {
+  newServer(): number;
+  close(sd: number): number;
+  setDir(sd: number, dir: string): number;
+  setHostname(sd: number, hostname: string): number;
+  setAuthKey(sd: number, authKey: string): number;
+  setControlURL(sd: number, url: string): number;
+  setAdvertiseTags(sd: number, csv: string): number;
+  setEphemeral(sd: number, ephemeral: number): number;
+  setLogFd(sd: number, fd: number): number;
+  errmsg(sd: number): string;
+  /** "ip4,ip6", or null on error. */
+  getIps(sd: number): string | null;
+  /** Reading end of the log socketpair, or -1. */
+  logPipe(sd: number): number;
+  /** Reading end of the "close finished" socketpair, or -1. */
+  closeAsync(sd: number): number;
+  /** Listener fd, or -1. */
+  listen(sd: number, network: string, addr: string): number;
+  /** Peer IP of an accepted conn ("" if unknown). */
+  remoteAddr(listenerFd: number, connFd: number): string;
+  loopback(sd: number): { addr: string; proxyCred: string; localAPICred: string } | null;
+  cancelOp(sd: number, id: number): number;
+  setNoLogsNoSupport(): void;
+  closeFd(fd: number): number;
+  /** shutdown(fd, SHUT_RDWR) */
+  shutdownFd(fd: number): number;
+  upOp(sd: number, id: number): Promise<void>;
+  /** Resolves to the conn fd. */
+  dialOp(sd: number, network: string, addr: string, id: number): Promise<number>;
+  /** Resolves to the listener fd. */
+  listenTLS(sd: number, network: string, addr: string): Promise<number>;
+  /** Resolves to the conn fd. Rejects with an empty message; ask the server's errmsg. */
+  accept(listenerFd: number): Promise<number>;
+  /** Resolves to the JSON of apitype.WhoIsResponse. */
+  whois(sd: number, addr: string): Promise<string | null>;
 }
 
-export function cstr(buf: Buffer): string {
-  const end = buf.indexOf(0);
-  return buf.subarray(0, end < 0 ? buf.length : end).toString("utf8");
-}
-
-/** Read a NUL-terminated C string the library allocated, then free it. */
-export function takeCString(ptr: unknown): string | null {
-  if (!ptr) return null;
-  try {
-    return koffi.decode(ptr, "char", -1) as string;
-  } finally {
-    c.free(ptr);
+function load(file: string): Native {
+  const mod = { exports: {} as Native };
+  process.dlopen(mod, file, os.constants.dlopen.RTLD_NOW);
+  if (typeof mod.exports.newServer !== "function") {
+    throw new Error(`tsnet-node: ${file} is not a tsnet-node build (no Node-API exports); rebuild with "npm run build:go"`);
   }
+  return mod.exports;
+}
+
+export const c: Native = load(resolveLibraryPath());
+
+/** The message of an Error the native Promises reject with. */
+export function nativeMessage(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
 }

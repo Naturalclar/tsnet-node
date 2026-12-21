@@ -3,7 +3,7 @@ import net from "node:net";
 import readline from "node:readline";
 import tls from "node:tls";
 import { Agent, fetch as undiciFetch, type RequestInfo, type RequestInit, type Response } from "undici";
-import { c, callAsync, cstr, takeCString } from "./native.ts";
+import { c, nativeMessage } from "./native.ts";
 import { TsnetError } from "./errors.ts";
 import { TsnetListener } from "./listener.ts";
 
@@ -75,7 +75,7 @@ export class TsnetServer {
   #loopback?: { addr: string; proxyCred: string; localAPICred: string };
 
   constructor(opts: TsnetOptions = {}) {
-    this.sd = c.new();
+    this.sd = c.newServer();
     try {
       this.#configure(opts);
     } catch (e) {
@@ -99,9 +99,9 @@ export class TsnetServer {
       set(c.setLogFd(this.sd, opts.logFd), "set_logfd");
       return;
     }
-    const out = [0];
-    set(c.logPipe(this.sd, out), "log_pipe");
-    this.#logSocket = new net.Socket({ fd: out[0], readable: true, writable: false });
+    const logFd = c.logPipe(this.sd);
+    if (logFd < 0) throw this.error("log_pipe");
+    this.#logSocket = new net.Socket({ fd: logFd, readable: true, writable: false });
     this.#logSocket.unref();
     const logger = opts.logger ?? defaultLogger;
     readline.createInterface({ input: this.#logSocket }).on("line", (l) => {
@@ -115,9 +115,7 @@ export class TsnetServer {
 
   /** Build a TsnetError carrying the library's last error message. */
   error(op: string): TsnetError {
-    const buf = Buffer.alloc(1024);
-    c.errmsg(this.sd, buf, buf.length);
-    return new TsnetError(op, cstr(buf));
+    return new TsnetError(op, c.errmsg(this.sd));
   }
 
   /**
@@ -129,28 +127,31 @@ export class TsnetServer {
     const { signal } = opts;
     signal?.throwIfAborted();
     const id = nextOpId++;
-    const err = Buffer.alloc(1024);
     const onAbort = () => void c.cancelOp(this.sd, id);
     signal?.addEventListener("abort", onAbort, { once: true });
     try {
-      const rc = await callAsync(c.upOp, this.sd, id, err, err.length);
+      try {
+        await c.upOp(this.sd, id);
+      } catch (e) {
+        if (signal?.aborted) throw signal.reason;
+        throw new TsnetError("up", nativeMessage(e));
+      }
       if (signal?.aborted) throw signal.reason;
-      if (rc !== 0) throw new TsnetError("up", cstr(err));
     } finally {
       signal?.removeEventListener("abort", onAbort);
     }
   }
 
   tailscaleIPs(): string[] {
-    const buf = Buffer.alloc(256);
-    if (c.getIps(this.sd, buf, buf.length) !== 0) throw this.error("getips");
-    return cstr(buf).split(",").filter(Boolean);
+    const ips = c.getIps(this.sd);
+    if (ips === null) throw this.error("getips");
+    return ips.split(",").filter(Boolean);
   }
 
   listen(network: Network, addr: string): TsnetListener {
-    const out = [0];
-    if (c.listen(this.sd, network, addr, out) !== 0) throw this.error("listen");
-    return new TsnetListener(out[0], (op) => this.error(op));
+    const fd = c.listen(this.sd, network, addr);
+    if (fd < 0) throw this.error("listen");
+    return new TsnetListener(fd, (op) => this.error(op));
   }
 
   /**
@@ -158,9 +159,10 @@ export class TsnetServer {
    * Needs MagicDNS and HTTPS enabled for the tailnet. TCP only.
    */
   async listenTLS(network: "tcp", addr: string): Promise<TsnetListener> {
-    const out = [0];
-    if ((await callAsync(c.listenTLS, this.sd, network, addr, out)) !== 0) throw this.error("listen_tls");
-    return new TsnetListener(out[0], (op) => this.error(op));
+    const fd = await c.listenTLS(this.sd, network, addr).catch((e) => {
+      throw new TsnetError("listen_tls", nativeMessage(e));
+    });
+    return new TsnetListener(fd, (op) => this.error(op));
   }
 
   /**
@@ -172,12 +174,12 @@ export class TsnetServer {
     const { signal } = opts;
     signal?.throwIfAborted();
     const id = nextOpId++;
-    const out = [0];
-    const err = Buffer.alloc(1024);
-    const connected = callAsync(c.dialOp, this.sd, network, addr, id, out, err, err.length).then((rc) => {
-      if (rc !== 0) throw new TsnetError("dial", cstr(err));
-      return new net.Socket({ fd: out[0], readable: true, writable: true });
-    });
+    const connected = c.dialOp(this.sd, network, addr, id).then(
+      (fd) => new net.Socket({ fd, readable: true, writable: true }),
+      (e) => {
+        throw new TsnetError("dial", nativeMessage(e));
+      },
+    );
     if (!signal) return connected;
     return new Promise<net.Socket>((resolve, reject) => {
       const onAbort = () => {
@@ -275,12 +277,10 @@ export class TsnetServer {
   /** Loopback LocalAPI + SOCKS5 server (tsnet.Server.Loopback). */
   loopback() {
     if (this.#loopback) return this.#loopback;
-    const addr = Buffer.alloc(128);
-    const proxy = Buffer.alloc(33);
-    const local = Buffer.alloc(33);
-    if (c.loopback(this.sd, addr, addr.length, proxy, local) !== 0) throw this.error("loopback");
-    this.#loopback = { addr: cstr(addr), proxyCred: cstr(proxy), localAPICred: cstr(local) };
-    return this.#loopback;
+    const lb = c.loopback(this.sd);
+    if (!lb) throw this.error("loopback");
+    this.#loopback = lb;
+    return lb;
   }
 
   /** GET a LocalAPI endpoint (what Go's local.Client wraps). */
@@ -298,9 +298,10 @@ export class TsnetServer {
 
   /** Who is this tailnet peer? addr is an IP or IP:port (local.Client.WhoIs). */
   async whois(addr: string): Promise<WhoIsResult> {
-    const out: unknown[] = [null];
-    if ((await callAsync(c.whois, this.sd, addr, out)) !== 0) throw this.error("whois");
-    const raw = JSON.parse(takeCString(out[0]) ?? "null");
+    const json = await c.whois(this.sd, addr).catch((e) => {
+      throw new TsnetError("whois", nativeMessage(e));
+    });
+    const raw = JSON.parse(json ?? "null");
     return { node: raw.Node, userProfile: raw.UserProfile, capMap: raw.CapMap ?? undefined, raw };
   }
 
@@ -320,9 +321,9 @@ export class TsnetServer {
       this.#dispatcher = undefined;
       this.#closing = (async () => {
         await dispatcher?.destroy().catch(() => {});
-        const out = [0];
-        if (c.closeAsync(this.sd, out) === 0) {
-          const done = new net.Socket({ fd: out[0], readable: true, writable: false });
+        const doneFd = c.closeAsync(this.sd);
+        if (doneFd >= 0) {
+          const done = new net.Socket({ fd: doneFd, readable: true, writable: false });
           await new Promise<void>((resolve) => {
             done.once("data", () => resolve());
             done.once("close", () => resolve());
