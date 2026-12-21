@@ -18,7 +18,7 @@ const server = http.createServer(async (req, res) => {
   res.end(`hello ${who.userProfile.LoginName} from ${who.node.Name}\n`);
 });
 ts.listen("tcp", ":80").attach(server);
-process.on("SIGINT", () => {
-  ts.close();
+process.on("SIGINT", async () => {
+  await ts.close();
   process.exit(0);
 });

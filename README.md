@@ -5,7 +5,7 @@ run a tailnet node inside your Node process, then `listen`, `dial` and `whois` w
 `tailscaled`. Built on [libtailscale](https://github.com/tailscale/libtailscale)
 (Go `-buildmode=c-shared`), called through [koffi](https://koffi.dev).
 
-Status: M2 (tags, WhoIs, ListenTLS, logs). Linux and macOS, Node >= 22.18. Not published to npm.
+Status: M3 (HTTP helpers, AbortSignal, per-OS packages). Linux and macOS, Node >= 22.18. Not published to npm.
 
 ```ts
 import http from "node:http";
@@ -24,18 +24,27 @@ await ts.up();
 // serve on the tailnet only
 ts.listen("tcp", ":80").attach(http.createServer((req, res) => res.end("hi")));
 
-// call another tailnet host
-http.get({ host: "100.101.102.103", port: 8080, createConnection: ts.createConnection });
+// call another tailnet host: fetch (streams, works with the MCP SDK's `fetch` option) ...
+const res = await ts.fetch("http://other-host:8080/mcp", { method: "POST", body: "{}" });
 
-// MagicDNS names work for dial
-const sock = await ts.dial("tcp", "other-host:8080");
+// ... or node:http with an agent
+http.get({ host: "other-host", port: 8080, path: "/", agent: ts.httpAgent() });
+
+// raw TCP; MagicDNS names work, and an AbortSignal cancels
+const sock = await ts.dial("tcp", "other-host:8080", { signal: AbortSignal.timeout(5_000) });
 
 // who is calling? (node name, tags, user)
 await ts.whois("100.64.0.3");
 
 // HTTPS with the tailnet certificate (needs MagicDNS + HTTPS enabled)
 (await ts.listenTLS("tcp", ":443")).attach(httpServer);
+
+await ts.close(); // also Symbol.asyncDispose (`await using` needs Node 24+ or a transpiler)
 ```
+
+`up({ signal })` and `dial(..., { signal })` cancel just that call; the node stays open until
+`close()`, which cancels anything still pending. `ts.fetch` is undici's fetch: it takes a
+global `Request`, but returns undici's `Response` class and doesn't take a global `FormData` body.
 
 By default tsnet uploads its logs to Tailscale's log service like `tailscaled` does.
 `disableLogUpload()` turns that off for the whole process (Tailscale support can't see
@@ -58,17 +67,28 @@ npm test           # E2E on a local fake tailnet: no real tailnet, no auth key
 `test/fakecontrol` runs Tailscale's own test control server and a local DERP/STUN relay
 on 127.0.0.1. Tests set `TS_NO_LOGS_NO_SUPPORT=true` so nothing is uploaded to Tailscale's log service.
 
+## Packaging
+
+`npm run pack` builds `dist/` and writes two tarballs to `pack/`: `tsnet-node` and the
+platform package for this machine (`tsnet-node-<os>-<cpu>`, which holds only the
+libtailscale library). The main package lists every platform package as an optional
+dependency, so npm installs just the matching one. `npm run smoke` installs both tarballs
+into a fresh project and loads them; CI also brings a node up on the fake tailnet that way.
+Nothing is published yet.
+
 ## Layout
 
 - `go/` tsnet as a C library (starts from libtailscale, BSD-3-Clause; see `go/README.md`)
 - `src/` TypeScript API: `TsnetServer`, `TsnetListener`, `TsnetError`
 - `test/` E2E tests and the fake control server
+- `npm/` one package per platform (library copied in at pack time)
+- `scripts/` Go build, pack and smoke-test scripts
 - `examples/` runnable examples
 
 ## Roadmap
 
 - M1 foundation: Go shim, koffi binding, fake-control E2E on Linux and macOS CI (done)
 - M2 Go additions: `advertiseTags`, direct WhoIs, `listenTLS`, `logger`, `disableLogUpload` (done; TLS handshake untested until M4)
-- M3 API and packaging: `fetch` / http agent, AbortSignal, per-platform prebuilt packages
+- M3 API and packaging: `fetch` / `httpAgent`, AbortSignal, async `close()`, per-platform packages (done; linux-arm64 and darwin-x64 not built in CI yet)
 - M4 real tailnet check on the Mac mini (auth key handled by the owner only)
 - M5 if needed: replace koffi with an N-API addon

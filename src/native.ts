@@ -1,6 +1,7 @@
 // Loads the Go c-shared library (see ../go) and declares its C functions with koffi.
 import koffi from "koffi";
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -9,18 +10,23 @@ const libName = process.platform === "darwin" ? "libtailscale.dylib" : "libtails
 
 export function resolveLibraryPath(): string {
   if (process.env.LIBTAILSCALE_PATH) return process.env.LIBTAILSCALE_PATH;
-  const candidates = [
-    path.join(here, "..", "prebuilds", `${process.platform}-${process.arch}`, libName),
+  const target = `${process.platform}-${process.arch}`;
+  // 1. A local build (npm run build:go), for development in this repo.
+  const local = [
+    path.join(here, "..", "prebuilds", target, libName),
     path.join(here, "..", "prebuilds", libName),
-  ];
-  const found = candidates.find((p) => fs.existsSync(p));
-  if (!found) {
+  ].find((p) => fs.existsSync(p));
+  if (local) return local;
+  // 2. The per-platform package installed as an optional dependency.
+  const pkg = `tsnet-node-${target}`;
+  try {
+    return path.join(path.dirname(createRequire(import.meta.url).resolve(`${pkg}/package.json`)), libName);
+  } catch {
     throw new Error(
-      `tsnet-node: ${libName} not found for ${process.platform}-${process.arch}. ` +
-        `Run "npm run build:go" or set LIBTAILSCALE_PATH. Looked in: ${candidates.join(", ")}`,
+      `tsnet-node: no libtailscale for ${target}. Install ${pkg}, run "npm run build:go", ` +
+        `or set LIBTAILSCALE_PATH.`,
     );
   }
-  return found;
 }
 
 if (process.platform !== "linux" && process.platform !== "darwin") {
@@ -57,6 +63,12 @@ export const c = {
   listenTLS: lib.func("int TsnetListenTLS(int sd, const char *network, const char *addr, _Out_ int *ln)"),
   logPipe: lib.func("int TsnetLogPipe(int sd, _Out_ int *fd)"),
   setNoLogsNoSupport: lib.func("void TsnetSetNoLogsNoSupport()"),
+  upOp: lib.func("int TsnetUpOp(int sd, long long id, _Out_ uint8_t *err, size_t errlen)"),
+  dialOp: lib.func(
+    "int TsnetDialOp(int sd, const char *network, const char *addr, long long id, _Out_ int *conn, _Out_ uint8_t *err, size_t errlen)",
+  ),
+  cancelOp: lib.func("int TsnetCancelOp(int sd, long long id)"),
+  closeAsync: lib.func("int TsnetCloseAsync(int sd, _Out_ int *fd)"),
   closeFd: libc.func("int close(int fd)"),
   shutdownFd: libc.func("int shutdown(int fd, int how)"),
 };

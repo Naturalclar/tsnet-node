@@ -46,6 +46,8 @@ type server struct {
 	started bool
 	// closeLogs stops the log writer set up by TsnetLogPipe (tsnet-node).
 	closeLogs func()
+	// ops holds cancel funcs of pending cancellable calls (tsnet-node).
+	ops opTable
 }
 
 func getServer(sd C.int) *server {
@@ -135,10 +137,11 @@ func TsnetUp(sd C.int) C.int {
 	if s == nil {
 		return C.EBADF
 	}
-	_, err := s.s.Up(context.Background()) // cancellation is via TsnetClose
-	if err == nil {
-		s.started = true
-	}
+	// tsnet-node: cancellable through the op table (see TsnetUpOp).
+	ctx, done := s.ops.begin(s.ops.anonID())
+	defer done()
+	s.started = true // Up starts the server even if it then fails
+	_, err := s.s.Up(ctx)
 	return s.recErr(err)
 }
 
@@ -161,6 +164,7 @@ func TsnetClose(sd C.int) C.int {
 	// tsnet-node: always call Close. Several paths start the server without
 	// setting s.started (LocalClient, ListenTLS, a failed Up or Dial, Loopback),
 	// and tsnet.Server.Close is safe on a server that never started.
+	s.ops.closeAll()
 	err := s.s.Close()
 	if s.closeLogs != nil {
 		s.closeLogs()
@@ -526,7 +530,9 @@ func TsnetDial(sd C.int, network, addr *C.char, connOut *C.int) C.int {
 	if s == nil {
 		return C.EBADF
 	}
-	netConn, err := s.s.Dial(context.Background(), C.GoString(network), C.GoString(addr))
+	ctx, done := s.ops.begin(s.ops.anonID()) // tsnet-node: cancelled by TsnetClose
+	defer done()
+	netConn, err := s.s.Dial(ctx, C.GoString(network), C.GoString(addr))
 	if err != nil {
 		return s.recErr(err)
 	}

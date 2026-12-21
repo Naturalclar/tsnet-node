@@ -2,3 +2,7 @@ node_modules/
 prebuilds/
 test/fakecontrol/fakecontrol
 *.h.tmp
+npm/*/libtailscale.*
+npm/*/LICENSE.libtailscale
+dist/
+pack/
