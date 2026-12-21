@@ -1,0 +1,123 @@
+name: release
+# Run by hand from the Actions tab. release-it bumps the version (package.json and
+# every npm/* package), commits "Release vX.Y.Z" to main, tags it and creates the
+# GitHub release with notes from the commit log. Then each platform package is
+# built and tested on its own runner, and everything is published to npm.
+# With dry_run ticked (the default) nothing is committed, tagged or published.
+# Needs the NPM_TOKEN repository secret for the publish step.
+on:
+  workflow_dispatch:
+    inputs:
+      increment:
+        description: "Version bump"
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+      dry_run:
+        description: "Dry run: show the bump and pack, but commit, tag and publish nothing"
+        type: boolean
+        default: true
+
+concurrency: release
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      ref: ${{ steps.out.outputs.ref }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Bump, commit, tag and create the GitHub release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INCREMENT: ${{ inputs.increment }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ "$DRY_RUN" = "true" ]; then
+            npx release-it "$INCREMENT" --ci --dry-run
+          else
+            npx release-it "$INCREMENT" --ci
+          fi
+      - id: out
+        run: echo "ref=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: version
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: linux-x64
+          - os: ubuntu-24.04-arm
+            target: linux-arm64
+          - os: macos-latest
+            target: darwin-arm64
+          - os: macos-15-intel
+            target: darwin-x64
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.ref }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go/go.mod
+          cache-dependency-path: |
+            go/go.sum
+            test/fakecontrol/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm test
+      - run: npm run pack
+      - name: Check the platform tarball is for ${{ matrix.target }}
+        run: ls pack/tsnet-node-${{ matrix.target }}-*.tgz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pack-${{ matrix.target }}
+          path: pack/*.tgz
+          retention-days: 7
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Publish (platform packages first, then tsnet-node)
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -eu
+          flags="--access public"
+          if [ "$DRY_RUN" = "true" ]; then flags="$flags --dry-run"; fi
+          for t in linux-x64 linux-arm64 darwin-arm64 darwin-x64; do
+            npm publish artifacts/pack-$t/tsnet-node-$t-*.tgz $flags
+          done
+          npm publish artifacts/pack-linux-x64/tsnet-node-[0-9]*.tgz $flags

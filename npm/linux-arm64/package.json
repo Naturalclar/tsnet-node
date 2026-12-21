@@ -3,7 +3,15 @@
   "version": "0.0.0",
   "description": "Prebuilt libtailscale for tsnet-node on linux arm64",
   "license": "BSD-3-Clause",
-  "os": ["linux"],
-  "cpu": ["arm64"],
-  "files": ["libtailscale.so", "LICENSE", "LICENSE.libtailscale"]
+  "os": [
+    "linux"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "files": [
+    "libtailscale.so",
+    "LICENSE",
+    "LICENSE.libtailscale"
+  ]
 }
