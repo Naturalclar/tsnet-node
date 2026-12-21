@@ -26,10 +26,10 @@ jobs:
       - name: Run the e2e suite 15 times with debug logs
         run: |
           mkdir -p logs; fails=0
-          for i in $(seq 1 15); do
+          for i in $(seq 1 20); do
             TSNET_NODE_DEBUG=1 TS_NO_LOGS_NO_SUPPORT=true node --test --test-concurrency=1 test/e2e.test.ts > logs/run-$i.log 2>&1 || { fails=$((fails+1)); echo "run $i FAILED"; grep -E "^not ok" logs/run-$i.log; }
           done
-          echo "failed runs: $fails / 15"
+          echo "failed runs: $fails / 20"
       - name: Show failing runs
         if: always()
         run: |

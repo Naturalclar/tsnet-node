@@ -70,6 +70,12 @@ type listener struct {
 	// m maps the fd number C holds for an accepted connection (not our
 	// sender-side number; recvmsg installs a new one) to its remote IP.
 	m map[C.int]string
+	// sent holds our copies of connection fds that went out through fd and
+	// may not have been received yet, oldest first. tsnet-node: closing our
+	// copy while the fd is still in flight makes macOS report EOF on the
+	// received socket, so each copy stays open until TsnetAccept has taken
+	// one record, and the rest are closed when the listener is torn down.
+	sent []int
 }
 
 // listenAddrLen is the size of the fixed-size, NUL-padded record that
@@ -283,6 +289,12 @@ func serveListener(s *server, ln net.Listener, listenerOut *C.int) C.int {
 			syscall.Close(sp)
 		}
 		listeners.mu.Unlock()
+		listener.mu.Lock()
+		for _, fd := range listener.sent {
+			syscall.Close(fd)
+		}
+		listener.sent = nil
+		listener.mu.Unlock()
 
 		ln.Close()
 	}
@@ -334,10 +346,14 @@ func serveListener(s *server, ln net.Listener, listenerOut *C.int) C.int {
 					s.s.Logf("libtailscale.accept: sendmsg failed: %v", err)
 				}
 				netConn.Close()
+				syscall.Close(int(connFd))
+				continue
 			}
-
-			dbg("close connFd=%d after sendmsg", connFd)
-			syscall.Close(int(connFd)) // now owned by recvmsg
+			// tsnet-node: keep our copy open until C has received it (see
+			// listener.sent).
+			listener.mu.Lock()
+			listener.sent = append(listener.sent, int(connFd))
+			listener.mu.Unlock()
 		}
 	}()
 
@@ -423,7 +439,15 @@ func TsnetAccept(listenerFd C.int, connOut *C.int) C.int {
 	}
 	ln.mu.Lock()
 	ln.m[fd] = string(data[:addrLen])
+	// One record received, so the oldest copy we still hold has arrived.
+	ours := -1
+	if len(ln.sent) > 0 {
+		ours, ln.sent = ln.sent[0], ln.sent[1:]
+	}
 	ln.mu.Unlock()
+	if ours >= 0 {
+		syscall.Close(ours)
+	}
 
 	*connOut = fd
 	dbg("accept listenerFd=%d got fd=%d addr=%s", listenerFd, fd, data[:addrLen])
