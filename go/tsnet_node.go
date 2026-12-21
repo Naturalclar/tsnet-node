@@ -184,25 +184,158 @@ func TsnetSetNoLogsNoSupport() {
 	envknob.SetNoLogsNoSupport()
 }
 
-func (s *server) cancelUps() {
-	s.upMu.Lock()
-	cancels := s.upCancels
-	s.upCancels = nil
-	s.upMu.Unlock()
-	for _, cancel := range cancels {
+// opTable lets JS cancel a pending blocking call. JS picks a positive id per
+// call and may cancel it before the call has even reached Go (it may still be
+// queued on a libuv worker thread), so a cancel of an unknown id is remembered.
+type opTable struct {
+	mu        sync.Mutex
+	cancels   map[int64]context.CancelFunc
+	cancelled map[int64]bool
+	closed    bool
+	anon      int64
+}
+
+// anonID returns an id for calls JS can't cancel individually (negative, so it
+// never clashes with JS ids).
+func (t *opTable) anonID() int64 {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.anon--
+	return t.anon
+}
+
+// begin registers a call. done must be called when the call returns.
+func (t *opTable) begin(id int64) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(context.Background())
+	t.mu.Lock()
+	if t.cancels == nil {
+		t.cancels = map[int64]context.CancelFunc{}
+	}
+	if t.closed || t.cancelled[id] {
+		delete(t.cancelled, id)
+		cancel()
+	} else {
+		t.cancels[id] = cancel
+	}
+	t.mu.Unlock()
+	return ctx, func() {
+		t.mu.Lock()
+		delete(t.cancels, id)
+		t.mu.Unlock()
 		cancel()
 	}
 }
 
-// TsnetCancelUp makes pending TsnetUp calls on this server return with an error.
-// The server keeps running; call TsnetClose to stop it.
+func (t *opTable) cancel(id int64) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if c, ok := t.cancels[id]; ok {
+		c()
+		return
+	}
+	if t.cancelled == nil {
+		t.cancelled = map[int64]bool{}
+	}
+	t.cancelled[id] = true
+}
+
+func (t *opTable) closeAll() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.closed = true
+	for _, c := range t.cancels {
+		c()
+	}
+	t.cancels = nil
+	t.cancelled = nil
+}
+
+// writeErr copies err's message into buf (always NUL-terminated) and returns -1,
+// or returns 0 for a nil err. Per-call error buffers avoid the shared lastErr,
+// which concurrent calls on one server overwrite.
+func writeErr(err error, buf *C.char, buflen C.size_t) C.int {
+	if err == nil {
+		return 0
+	}
+	if buf != nil && buflen > 0 {
+		out := unsafe.Slice((*byte)(unsafe.Pointer(buf)), buflen)
+		n := copy(out[:len(out)-1], err.Error())
+		out[n] = 0
+	}
+	return -1
+}
+
+// TsnetUpOp is TsnetUp, cancellable by TsnetCancelOp(sd, id). The error, if
+// any, goes to errBuf.
 //
-//export TsnetCancelUp
-func TsnetCancelUp(sd C.int) C.int {
+//export TsnetUpOp
+func TsnetUpOp(sd C.int, id C.longlong, errBuf *C.char, errLen C.size_t) C.int {
 	s := getServer(sd)
 	if s == nil {
 		return C.EBADF
 	}
-	s.cancelUps()
+	ctx, done := s.ops.begin(int64(id))
+	defer done()
+	s.started = true
+	_, err := s.s.Up(ctx)
+	return writeErr(err, errBuf, errLen)
+}
+
+// TsnetDialOp is TsnetDial, cancellable by TsnetCancelOp(sd, id). The error,
+// if any, goes to errBuf.
+//
+//export TsnetDialOp
+func TsnetDialOp(sd C.int, network, addr *C.char, id C.longlong, connOut *C.int, errBuf *C.char, errLen C.size_t) C.int {
+	s := getServer(sd)
+	if s == nil {
+		return C.EBADF
+	}
+	ctx, done := s.ops.begin(int64(id))
+	defer done()
+	s.started = true
+	netConn, err := s.s.Dial(ctx, C.GoString(network), C.GoString(addr))
+	if err != nil {
+		return writeErr(err, errBuf, errLen)
+	}
+	return writeErr(newConn(s, netConn, connOut), errBuf, errLen)
+}
+
+// TsnetCancelOp cancels the pending call with this id, or the next one to
+// start with it.
+//
+//export TsnetCancelOp
+func TsnetCancelOp(sd C.int, id C.longlong) C.int {
+	s := getServer(sd)
+	if s == nil {
+		return C.EBADF
+	}
+	s.ops.cancel(int64(id))
+	return 0
+}
+
+// TsnetCloseAsync starts TsnetClose in a goroutine, so no caller thread waits
+// on it, and writes the reading end of a socketpair to *fdOut. One byte arrives
+// there when the close has finished: '0' on success, '1' on error.
+//
+//export TsnetCloseAsync
+func TsnetCloseAsync(sd C.int, fdOut *C.int) C.int {
+	s := getServer(sd)
+	if s == nil {
+		return C.EBADF
+	}
+	fds, err := socketpair()
+	if err != nil {
+		return s.recErr(err)
+	}
+	s.ops.closeAll() // stop pending Up/Dial now, before Close runs
+	go func() {
+		res := []byte{'0'}
+		if TsnetClose(sd) != 0 {
+			res[0] = '1'
+		}
+		syscall.Write(fds[1], res)
+		syscall.Close(fds[1])
+	}()
+	*fdOut = C.int(fds[0])
 	return 0
 }

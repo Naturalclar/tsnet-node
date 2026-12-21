@@ -63,7 +63,12 @@ export const c = {
   listenTLS: lib.func("int TsnetListenTLS(int sd, const char *network, const char *addr, _Out_ int *ln)"),
   logPipe: lib.func("int TsnetLogPipe(int sd, _Out_ int *fd)"),
   setNoLogsNoSupport: lib.func("void TsnetSetNoLogsNoSupport()"),
-  cancelUp: lib.func("int TsnetCancelUp(int sd)"),
+  upOp: lib.func("int TsnetUpOp(int sd, long long id, _Out_ uint8_t *err, size_t errlen)"),
+  dialOp: lib.func(
+    "int TsnetDialOp(int sd, const char *network, const char *addr, long long id, _Out_ int *conn, _Out_ uint8_t *err, size_t errlen)",
+  ),
+  cancelOp: lib.func("int TsnetCancelOp(int sd, long long id)"),
+  closeAsync: lib.func("int TsnetCloseAsync(int sd, _Out_ int *fd)"),
   closeFd: libc.func("int close(int fd)"),
   shutdownFd: libc.func("int shutdown(int fd, int how)"),
 };

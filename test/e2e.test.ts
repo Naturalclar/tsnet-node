@@ -271,6 +271,61 @@ test("up() honours an AbortSignal", async () => {
   assert.ok(s.closed);
 });
 
+test("httpAgent reaches a peer by its IPv6 address", async () => {
+  const ln = a.listen("tcp", ":8082");
+  const server = http.createServer((req, res) => res.end("v6 ok"));
+  ln.attach(server);
+  const agent = b.httpAgent();
+  try {
+    const v6 = a.tailscaleIPs().find((ip) => ip.includes(":"))!;
+    const body = await new Promise<string>((resolve, reject) => {
+      http
+        .get({ host: v6, port: 8082, path: "/", agent }, (res) => {
+          let d = "";
+          res.setEncoding("utf8").on("data", (x) => (d += x)).on("end", () => resolve(d));
+        })
+        .on("error", reject);
+    });
+    assert.equal(body, "v6 ok");
+  } finally {
+    agent.destroy();
+    ln.close();
+    server.close();
+  }
+});
+
+test("fetch accepts a global Request", async () => {
+  const ln = a.listen("tcp", ":8083");
+  const server = http.createServer((req, res) => {
+    let d = "";
+    req.on("data", (x) => (d += x)).on("end", () => res.end(`${req.method} ${d}`));
+  });
+  ln.attach(server);
+  try {
+    const res = await b.fetch(new Request("http://node-a:8083/", { method: "POST", body: "payload" }));
+    assert.equal(await res.text(), "POST payload");
+  } finally {
+    ln.close();
+    server.close();
+  }
+});
+
+test("aborting one up() leaves the others, and close() stops the rest", async () => {
+  const s = new TsnetServer({ controlURL: "http://127.0.0.1:1", hostname: "node-f", dir: tmp("tsnet-f-"), logFd: -1 });
+  const ac = new AbortController();
+  const aborted = s.up({ signal: ac.signal });
+  const other = s.up();
+  ac.abort();
+  await assert.rejects(aborted, { name: "AbortError" });
+  const state = await Promise.race([other.then(() => "settled", () => "settled"), sleep(300).then(() => "pending")]);
+  assert.equal(state, "pending");
+  const started = Date.now();
+  await s.close();
+  await assert.rejects(other, TsnetError);
+  assert.ok(Date.now() - started < 5_000);
+  await assert.rejects(s.dial("tcp", "node-a:80"), /server closed/);
+});
+
 async function waitFor<T>(fn: () => T | undefined | Promise<T | undefined>, ms = 5_000): Promise<T> {
   const end = Date.now() + ms;
   for (;;) {
@@ -298,3 +353,5 @@ async function probe(s: TsnetServer, addr: string): Promise<"connected" | "refus
   );
   return Promise.race([dial, timeout]);
 }
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));

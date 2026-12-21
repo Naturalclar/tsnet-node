@@ -23,6 +23,7 @@ fs.writeFileSync(
 import fs from "node:fs";
 disableLogUpload();
 const controlURL = process.env.CONTROL_URL;
+if (controlURL === "") throw new Error("CONTROL_URL is set but empty (fakecontrol not ready?)");
 const ts = new TsnetServer({ hostname: "smoke", dir: fs.mkdtempSync("smoke-state-"), logFd: -1, controlURL });
 if (controlURL) {
   await ts.up({ signal: AbortSignal.timeout(30_000) });

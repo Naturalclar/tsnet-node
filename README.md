@@ -39,10 +39,12 @@ await ts.whois("100.64.0.3");
 // HTTPS with the tailnet certificate (needs MagicDNS + HTTPS enabled)
 (await ts.listenTLS("tcp", ":443")).attach(httpServer);
 
-await ts.close(); // or: await using ts = new TsnetServer(...)
+await ts.close(); // also Symbol.asyncDispose (`await using` needs Node 24+ or a transpiler)
 ```
 
-`up({ signal })` stops waiting when the signal aborts; the node stays open until `close()`.
+`up({ signal })` and `dial(..., { signal })` cancel just that call; the node stays open until
+`close()`, which cancels anything still pending. `ts.fetch` is undici's fetch: it takes a
+global `Request`, but returns undici's `Response` class and doesn't take a global `FormData` body.
 
 By default tsnet uploads its logs to Tailscale's log service like `tailscaled` does.
 `disableLogUpload()` turns that off for the whole process (Tailscale support can't see
