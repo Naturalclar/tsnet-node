@@ -89,8 +89,8 @@ Nothing is published yet.
 
 - M1 foundation: Go shim, koffi binding, fake-control E2E on Linux and macOS CI (done)
 - M2 Go additions: `advertiseTags`, direct WhoIs, `listenTLS`, `logger`, `disableLogUpload` (done; TLS handshake untested until M4)
-- M3 API and packaging: `fetch` / `httpAgent`, AbortSignal, async `close()`, per-platform packages (done; linux-arm64 and darwin-x64 not built in CI yet)
-- M4 real tailnet check on the Mac mini (auth key handled by the owner only)
+- M3 API and packaging: `fetch` / `httpAgent`, AbortSignal, async `close()`, per-platform packages (done; CI builds and tests linux-x64, linux-arm64, darwin-arm64 and darwin-x64)
+- M4 real tailnet check on the Mac mini (done: joined as a tagged node and called an MCP server over HTTPS; server-side `listenTLS` still unchecked)
 - M5 if needed: replace koffi with an N-API addon
 
 ## Releasing
