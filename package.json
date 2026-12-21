@@ -1,0 +1,31 @@
+{
+  "name": "tsnet-node",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Tailscale tsnet for Node.js / TypeScript, via libtailscale",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "engines": {
+    "node": ">=22.18"
+  },
+  "os": [
+    "linux",
+    "darwin"
+  ],
+  "scripts": {
+    "build:go": "node scripts/build-go.mjs",
+    "build:fakecontrol": "cd test/fakecontrol && go build -o fakecontrol .",
+    "build": "npm run build:go && npm run build:fakecontrol",
+    "typecheck": "tsc --noEmit",
+    "test": "TS_NO_LOGS_NO_SUPPORT=true node --test --test-concurrency=1 test/*.test.ts"
+  },
+  "dependencies": {
+    "koffi": "^2.16.4"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "typescript": "^5.9.3"
+  }
+}

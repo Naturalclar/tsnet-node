@@ -1,0 +1,4 @@
+node_modules/
+prebuilds/
+test/fakecontrol/fakecontrol
+*.h.tmp

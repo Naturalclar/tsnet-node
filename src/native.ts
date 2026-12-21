@@ -1,0 +1,70 @@
+// Loads the Go c-shared library (see ../go) and declares its C functions with koffi.
+import koffi from "koffi";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const libName = process.platform === "darwin" ? "libtailscale.dylib" : "libtailscale.so";
+
+export function resolveLibraryPath(): string {
+  if (process.env.LIBTAILSCALE_PATH) return process.env.LIBTAILSCALE_PATH;
+  const candidates = [
+    path.join(here, "..", "prebuilds", `${process.platform}-${process.arch}`, libName),
+    path.join(here, "..", "prebuilds", libName),
+  ];
+  const found = candidates.find((p) => fs.existsSync(p));
+  if (!found) {
+    throw new Error(
+      `tsnet-node: ${libName} not found for ${process.platform}-${process.arch}. ` +
+        `Run "npm run build:go" or set LIBTAILSCALE_PATH. Looked in: ${candidates.join(", ")}`,
+    );
+  }
+  return found;
+}
+
+if (process.platform !== "linux" && process.platform !== "darwin") {
+  throw new Error(`tsnet-node: unsupported platform ${process.platform} (Linux and macOS only)`);
+}
+
+const lib = koffi.load(resolveLibraryPath());
+const libc = koffi.load(process.platform === "darwin" ? "libSystem.B.dylib" : "libc.so.6");
+
+export const c = {
+  new: lib.func("int tailscale_new()"),
+  start: lib.func("int tailscale_start(int sd)"),
+  up: lib.func("int tailscale_up(int sd)"),
+  close: lib.func("int tailscale_close(int sd)"),
+  setDir: lib.func("int tailscale_set_dir(int sd, const char *dir)"),
+  setHostname: lib.func("int tailscale_set_hostname(int sd, const char *hostname)"),
+  setAuthKey: lib.func("int tailscale_set_authkey(int sd, const char *authkey)"),
+  setControlURL: lib.func("int tailscale_set_control_url(int sd, const char *url)"),
+  setEphemeral: lib.func("int tailscale_set_ephemeral(int sd, int ephemeral)"),
+  setLogFd: lib.func("int tailscale_set_logfd(int sd, int fd)"),
+  getIps: lib.func("int tailscale_getips(int sd, _Out_ uint8_t *buf, size_t buflen)"),
+  dial: lib.func("int tailscale_dial(int sd, const char *network, const char *addr, _Out_ int *conn)"),
+  listen: lib.func("int tailscale_listen(int sd, const char *network, const char *addr, _Out_ int *ln)"),
+  accept: lib.func("int tailscale_accept(int ln, _Out_ int *conn)"),
+  remoteAddr: lib.func("int tailscale_getremoteaddr(int ln, int conn, _Out_ uint8_t *buf, size_t buflen)"),
+  loopback: lib.func(
+    "int tailscale_loopback(int sd, _Out_ uint8_t *addr, size_t addrlen, _Out_ uint8_t *proxy, _Out_ uint8_t *localapi)",
+  ),
+  errmsg: lib.func("int tailscale_errmsg(int sd, _Out_ uint8_t *buf, size_t buflen)"),
+  closeFd: libc.func("int close(int fd)"),
+  shutdownFd: libc.func("int shutdown(int fd, int how)"),
+};
+
+/** shutdown(2) SHUT_RDWR is 2 on Linux and macOS. */
+export const SHUT_RDWR = 2;
+
+/** Run a blocking C call on the libuv threadpool so the event loop keeps running. */
+export function callAsync(fn: any, ...args: unknown[]): Promise<number> {
+  return new Promise((resolve, reject) =>
+    fn.async(...args, (err: unknown, res: number) => (err ? reject(err) : resolve(res))),
+  );
+}
+
+export function cstr(buf: Buffer): string {
+  const end = buf.indexOf(0);
+  return buf.subarray(0, end < 0 ? buf.length : end).toString("utf8");
+}
