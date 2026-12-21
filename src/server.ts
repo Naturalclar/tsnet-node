@@ -1,5 +1,6 @@
 import http from "node:http";
 import net from "node:net";
+import fs from "node:fs";
 import readline from "node:readline";
 import tls from "node:tls";
 import { Agent, fetch as undiciFetch, type RequestInfo, type RequestInit, type Response } from "undici";
@@ -176,8 +177,16 @@ export class TsnetServer {
     const err = Buffer.alloc(1024);
     const connected = callAsync(c.dialOp, this.sd, network, addr, id, out, err, err.length).then((rc) => {
       if (rc !== 0) throw new TsnetError("dial", cstr(err));
-      if (process.env.TSNET_NODE_DEBUG) console.error(`DBGJS dial ${addr} fd=${out[0]}`);
-      return new net.Socket({ fd: out[0], readable: true, writable: true });
+      const fd = out[0];
+      const sock = new net.Socket({ fd, readable: true, writable: true });
+      if (process.env.TSNET_NODE_DEBUG) {
+        const w = (m: string) => fs.writeSync(2, `DBGJS ${new Date().toISOString()} ${m}\n`);
+        w(`dial ${addr} fd=${fd}`);
+        sock.on("error", (e) => w(`dialed fd=${fd} error ${e.message}`));
+        sock.on("end", () => w(`dialed fd=${fd} end`));
+        sock.on("close", (h) => w(`dialed fd=${fd} close hadError=${h}`));
+      }
+      return sock;
     });
     if (!signal) return connected;
     return new Promise<net.Socket>((resolve, reject) => {

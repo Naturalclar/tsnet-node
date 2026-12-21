@@ -279,6 +279,7 @@ func serveListener(s *server, ln net.Listener, listenerOut *C.int) C.int {
 		listeners.mu.Lock()
 		if tsLn, ok := listeners.m[fdC]; ok && tsLn.ln == ln {
 			delete(listeners.m, fdC)
+			dbg("listener cleanup close sp=%d fdC=%d", sp, fdC)
 			syscall.Close(sp)
 		}
 		listeners.mu.Unlock()
@@ -335,6 +336,7 @@ func serveListener(s *server, ln net.Listener, listenerOut *C.int) C.int {
 				netConn.Close()
 			}
 
+			dbg("close connFd=%d after sendmsg", connFd)
 			syscall.Close(int(connFd)) // now owned by recvmsg
 		}
 	}()
@@ -455,9 +457,11 @@ func newConn(s *server, netConn net.Conn, connOut *C.int) error {
 		conns.mu.Unlock()
 
 		if !inCleanup {
+			dbg("connCleanup SKIP (map mismatch) fdC=%d r=%d", fdC, fds[1])
 			return
 		}
 
+		dbg("connCleanup close r=%d fdC=%d", fds[1], fdC)
 		r.Close()
 		netConn.Close()
 	}
@@ -471,6 +475,7 @@ func newConn(s *server, netConn net.Conn, connOut *C.int) error {
 		var b [1 << 16]byte
 		n, err := io.CopyBuffer(r, netConn, b[:])
 		dbg("copy net->r done fdC=%d r=%d remote=%v n=%d err=%v", fdC, fds[1], netConn.RemoteAddr(), n, err)
+		dbg("shutdown r=%d SHUT_WR (fdC=%d)", r.Fd(), fdC)
 		syscall.Shutdown(int(r.Fd()), syscall.SHUT_WR)
 		if cr, ok := netConn.(interface{ CloseRead() error }); ok {
 			cr.CloseRead()
@@ -481,6 +486,7 @@ func newConn(s *server, netConn net.Conn, connOut *C.int) error {
 		var b [1 << 16]byte
 		n, err := io.CopyBuffer(netConn, r, b[:])
 		dbg("copy r->net done fdC=%d r=%d remote=%v n=%d err=%v", fdC, fds[1], netConn.RemoteAddr(), n, err)
+		dbg("shutdown r=%d SHUT_RD (fdC=%d)", r.Fd(), fdC)
 		syscall.Shutdown(int(r.Fd()), syscall.SHUT_RD)
 		if cw, ok := netConn.(interface{ CloseWrite() error }); ok {
 			cw.CloseWrite()

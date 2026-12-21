@@ -1,4 +1,8 @@
 import net from "node:net";
+import fs from "node:fs";
+const dbgjs = (m: string) => {
+  if (process.env.TSNET_NODE_DEBUG) fs.writeSync(2, `DBGJS ${new Date().toISOString()} ${m}\n`);
+};
 import { c, callAsync, cstr, SHUT_RDWR } from "./native.ts";
 import { TsnetError } from "./errors.ts";
 
@@ -37,10 +41,15 @@ export class TsnetListener implements AsyncIterable<AcceptedConn> {
     }
     if (rc !== 0) throw this.#closed ? new TsnetError("accept", "listener closed") : this.#errmsg("accept");
     const connFd = out[0];
-    if (process.env.TSNET_NODE_DEBUG) console.error(`DBGJS accept listener=${this.fd} conn=${connFd}`);
+    dbgjs(`accept listener=${this.fd} conn=${connFd}`);
     const buf = Buffer.alloc(64);
     c.remoteAddr(this.fd, connFd, buf, buf.length);
-    return { socket: new net.Socket({ fd: connFd, readable: true, writable: true }), remoteAddr: cstr(buf) };
+    const socket = new net.Socket({ fd: connFd, readable: true, writable: true });
+    dbgjs(`accepted socket fd=${connFd} handle=${(socket as any)._handle?.fd}`);
+    socket.on("error", (e) => dbgjs(`accepted fd=${connFd} error ${e.message}`));
+    socket.on("end", () => dbgjs(`accepted fd=${connFd} end`));
+    socket.on("close", (h) => dbgjs(`accepted fd=${connFd} close hadError=${h}`));
+    return { socket, remoteAddr: cstr(buf) };
   }
 
   async *[Symbol.asyncIterator](): AsyncIterator<AcceptedConn> {
@@ -73,13 +82,16 @@ export class TsnetListener implements AsyncIterable<AcceptedConn> {
   close(): void {
     if (this.#closed) return;
     this.#closed = true;
-    if (process.env.TSNET_NODE_DEBUG) console.error(`DBGJS listener close ${this.fd} pending=${!!this.#pending}`);
+    dbgjs(`listener close ${this.fd} pending=${!!this.#pending}`);
     c.shutdownFd(this.fd, SHUT_RDWR);
     const pending = this.#pending;
     if (pending) void pending.catch(() => {}).finally(() => {
-      if (process.env.TSNET_NODE_DEBUG) console.error(`DBGJS listener closeFd ${this.fd} (after pending)`);
+      dbgjs(`listener closeFd ${this.fd} (after pending)`);
       c.closeFd(this.fd);
     });
-    else c.closeFd(this.fd);
+    else {
+      dbgjs(`listener closeFd ${this.fd} (now)`);
+      c.closeFd(this.fd);
+    }
   }
 }
