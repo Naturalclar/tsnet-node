@@ -5,5 +5,5 @@
   "license": "BSD-3-Clause",
   "os": ["darwin"],
   "cpu": ["x64"],
-  "files": ["libtailscale.dylib", "LICENSE.libtailscale"]
+  "files": ["libtailscale.dylib", "LICENSE", "LICENSE.libtailscale"]
 }

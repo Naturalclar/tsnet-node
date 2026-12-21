@@ -92,3 +92,7 @@ Nothing is published yet.
 - M3 API and packaging: `fetch` / `httpAgent`, AbortSignal, async `close()`, per-platform packages (done; linux-arm64 and darwin-x64 not built in CI yet)
 - M4 real tailnet check on the Mac mini (auth key handled by the owner only)
 - M5 if needed: replace koffi with an N-API addon
+
+## License
+
+BSD-3-Clause (see `LICENSE`). The bundled libtailscale code in `go/` is Tailscale's, also BSD-3-Clause (see `go/LICENSE.libtailscale`); both files ship in the platform packages.

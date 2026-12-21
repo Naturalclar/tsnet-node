@@ -20,6 +20,7 @@ const lib = path.join(root, "prebuilds", target, `libtailscale.${ext}`);
 if (!fs.existsSync(lib)) throw new Error(`missing ${path.relative(root, lib)}; run npm run build:go`);
 fs.copyFileSync(lib, path.join(platDir, `libtailscale.${ext}`));
 fs.copyFileSync(path.join(root, "go", "LICENSE.libtailscale"), path.join(platDir, "LICENSE.libtailscale"));
+fs.copyFileSync(path.join(root, "LICENSE"), path.join(platDir, "LICENSE"));
 console.log("packed", run("npm", ["pack", "--pack-destination", outDir], platDir));
 
 // 2. Main package: compile to dist/, then pack a staged copy whose package.json
@@ -27,7 +28,7 @@ console.log("packed", run("npm", ["pack", "--pack-destination", outDir], platDir
 run("npx", ["tsc", "-p", "tsconfig.build.json"], root);
 const stage = path.join(outDir, "stage");
 fs.mkdirSync(stage);
-for (const f of ["dist", "README.md"]) fs.cpSync(path.join(root, f), path.join(stage, f), { recursive: true });
+for (const f of ["dist", "README.md", "LICENSE"]) fs.cpSync(path.join(root, f), path.join(stage, f), { recursive: true });
 const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
 pkg.optionalDependencies = Object.fromEntries(
   fs
