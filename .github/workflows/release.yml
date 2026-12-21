@@ -1,20 +1,60 @@
 name: release
-# Builds every platform package on its own runner, then publishes them and the
-# main package to npm. Run it by hand from the Actions tab; it publishes only
-# when dry_run is unticked. Needs the NPM_TOKEN repository secret.
+# Run by hand from the Actions tab. release-it bumps the version (package.json and
+# every npm/* package), commits "Release vX.Y.Z" to main, tags it and creates the
+# GitHub release with notes from the commit log. Then each platform package is
+# built and tested on its own runner, and everything is published to npm.
+# With dry_run ticked (the default) nothing is committed, tagged or published.
+# Needs the NPM_TOKEN repository secret for the publish step.
 on:
   workflow_dispatch:
     inputs:
+      increment:
+        description: "Version bump"
+        type: choice
+        options: [patch, minor, major]
+        default: patch
       dry_run:
-        description: "Pack and check only (npm publish --dry-run)"
+        description: "Dry run: show the bump and pack, but commit, tag and publish nothing"
         type: boolean
         default: true
 
-permissions:
-  contents: read
+concurrency: release
 
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      ref: ${{ steps.out.outputs.ref }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Bump, commit, tag and create the GitHub release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INCREMENT: ${{ inputs.increment }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ "$DRY_RUN" = "true" ]; then
+            npx release-it "$INCREMENT" --ci --dry-run
+          else
+            npx release-it "$INCREMENT" --ci
+          fi
+      - id: out
+        run: echo "ref=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: version
     strategy:
       fail-fast: true
       matrix:
@@ -28,8 +68,12 @@ jobs:
           - os: macos-15-intel
             target: darwin-x64
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.ref }}
       - uses: actions/setup-go@v5
         with:
           go-version-file: go/go.mod
@@ -55,6 +99,8 @@ jobs:
   publish:
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/setup-node@v4
         with:

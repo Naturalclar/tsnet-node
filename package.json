@@ -1,6 +1,6 @@
 {
   "name": "tsnet-node",
-  "version": "0.1.0",
+  "version": "0.0.0",
   "private": true,
   "description": "Tailscale tsnet for Node.js / TypeScript, via libtailscale",
   "license": "BSD-3-Clause",
@@ -26,7 +26,8 @@
     "test": "TS_NO_LOGS_NO_SUPPORT=true node --test --test-concurrency=1 test/*.test.ts",
     "build:ts": "tsc -p tsconfig.build.json",
     "pack": "node scripts/pack.mjs",
-    "smoke": "node scripts/smoke.mjs"
+    "smoke": "node scripts/smoke.mjs",
+    "release": "release-it"
   },
   "dependencies": {
     "koffi": "^2.16.4",
@@ -34,6 +35,7 @@
   },
   "devDependencies": {
     "@types/node": "^22.20.8",
+    "release-it": "^21.3.0",
     "typescript": "^5.9.3"
   },
   "files": [

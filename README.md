@@ -93,14 +93,17 @@ Nothing is published yet.
 - M4 real tailnet check on the Mac mini (auth key handled by the owner only)
 - M5 if needed: replace koffi with an N-API addon
 
-## Publishing to npm
+## Releasing
 
-Versions live in `package.json` and every `npm/*/package.json`; bump them together. The
-`release` workflow (Actions tab, run by hand) builds and tests each platform package on its
-own runner, then publishes the four `tsnet-node-<os>-<cpu>` packages and `tsnet-node`. It
-does a dry run unless `dry_run` is unticked, and needs an npm token with publish rights in
-the `NPM_TOKEN` repository secret. The published packages hold the compiled `dist/` and
-the native library, so their code is public even while this repository is private.
+Releases use [release-it](https://github.com/release-it/release-it) through the `release`
+workflow (Actions tab, run by hand). Pick `patch`, `minor` or `major`; release-it bumps
+`package.json` and every `npm/*/package.json` together, commits `Release vX.Y.Z` to main,
+tags it and creates the GitHub release with notes from the commit log. The workflow then
+builds and tests each platform package on its own runner and publishes the four
+`tsnet-node-<os>-<cpu>` packages and `tsnet-node` to npm. `dry_run` is ticked by default
+and changes nothing. A real run needs an npm token with publish rights in the `NPM_TOKEN`
+repository secret. The published packages hold the compiled `dist/` and the native
+library, so their code is public even while this repository is private.
 
 ## License
 
