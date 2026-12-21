@@ -50,6 +50,13 @@ export const c = {
     "int tailscale_loopback(int sd, _Out_ uint8_t *addr, size_t addrlen, _Out_ uint8_t *proxy, _Out_ uint8_t *localapi)",
   ),
   errmsg: lib.func("int tailscale_errmsg(int sd, _Out_ uint8_t *buf, size_t buflen)"),
+  // tsnet-node additions (go/tsnet_node.go)
+  setAdvertiseTags: lib.func("int TsnetSetAdvertiseTags(int sd, const char *csv)"),
+  whois: lib.func("int TsnetWhoIs(int sd, const char *addr, _Out_ void **json)"),
+  free: lib.func("void TsnetFree(void *p)"),
+  listenTLS: lib.func("int TsnetListenTLS(int sd, const char *network, const char *addr, _Out_ int *ln)"),
+  logPipe: lib.func("int TsnetLogPipe(int sd, _Out_ int *fd)"),
+  setNoLogsNoSupport: lib.func("void TsnetSetNoLogsNoSupport()"),
   closeFd: libc.func("int close(int fd)"),
   shutdownFd: libc.func("int shutdown(int fd, int how)"),
 };
@@ -67,4 +74,14 @@ export function callAsync(fn: any, ...args: unknown[]): Promise<number> {
 export function cstr(buf: Buffer): string {
   const end = buf.indexOf(0);
   return buf.subarray(0, end < 0 ? buf.length : end).toString("utf8");
+}
+
+/** Read a NUL-terminated C string the library allocated, then free it. */
+export function takeCString(ptr: unknown): string | null {
+  if (!ptr) return null;
+  try {
+    return koffi.decode(ptr, "char", -1) as string;
+  } finally {
+    c.free(ptr);
+  }
 }

@@ -233,6 +233,12 @@ func TsnetListen(sd C.int, network, addr *C.char, listenerOut *C.int) C.int {
 	if err != nil {
 		return s.recErr(err)
 	}
+	return serveListener(s, ln, listenerOut)
+}
+
+// serveListener hands ln to C as one end of a socketpair (see TsnetListen).
+// tsnet-node: split out of TsnetListen so TsnetListenTLS can share it.
+func serveListener(s *server, ln net.Listener, listenerOut *C.int) C.int {
 	s.started = true
 
 	// The tailscale_listener we return to C is one side of a socketpair(2).
@@ -588,6 +594,8 @@ func TsnetSetLogFD(sd, fd C.int) C.int {
 	}
 	if fd == -1 {
 		s.s.Logf = logger.Discard
+		// tsnet-node: also silence UserLogf, which otherwise falls back to log.Printf (stderr).
+		s.s.UserLogf = logger.Discard
 		return 0
 	}
 	f := os.NewFile(uintptr(fd), "logfd")
