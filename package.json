@@ -23,7 +23,7 @@
     "build:fakecontrol": "cd test/fakecontrol && go build -o fakecontrol .",
     "build": "npm run build:go && npm run build:fakecontrol",
     "typecheck": "tsc --noEmit",
-    "test": "TS_NO_LOGS_NO_SUPPORT=true node --test --test-concurrency=1 test/*.test.ts",
+    "test": "TS_NO_LOGS_NO_SUPPORT=true node --test --test-concurrency=1 --test-timeout=60000 test/*.test.ts",
     "build:ts": "tsc -p tsconfig.build.json",
     "pack": "node scripts/pack.mjs",
     "smoke": "node scripts/smoke.mjs",
