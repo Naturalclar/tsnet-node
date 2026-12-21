@@ -9,7 +9,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # Linux x64/arm64 and macOS arm64/x64: one runner per prebuilt package in npm/.
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -33,3 +34,9 @@ jobs:
           test/fakecontrol/fakecontrol > fc.url &
           for i in $(seq 1 60); do [ -s fc.url ] && break; sleep 0.5; done
           CONTROL_URL=$(head -1 fc.url) npm run smoke
+      - name: Keep the packed tarballs
+        uses: actions/upload-artifact@v4
+        with:
+          name: pack-${{ matrix.os }}
+          path: pack/*.tgz
+          retention-days: 14
