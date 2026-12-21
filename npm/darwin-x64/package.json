@@ -1,6 +1,6 @@
 {
   "name": "tsnet-node-darwin-x64",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Prebuilt libtailscale for tsnet-node on darwin x64",
   "license": "BSD-3-Clause",
   "os": ["darwin"],

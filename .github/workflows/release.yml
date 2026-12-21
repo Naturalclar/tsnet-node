@@ -1,0 +1,77 @@
+name: release
+# Builds every platform package on its own runner, then publishes them and the
+# main package to npm. Run it by hand from the Actions tab; it publishes only
+# when dry_run is unticked. Needs the NPM_TOKEN repository secret.
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Pack and check only (npm publish --dry-run)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: linux-x64
+          - os: ubuntu-24.04-arm
+            target: linux-arm64
+          - os: macos-latest
+            target: darwin-arm64
+          - os: macos-15-intel
+            target: darwin-x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go/go.mod
+          cache-dependency-path: |
+            go/go.sum
+            test/fakecontrol/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm test
+      - run: npm run pack
+      - name: Check the platform tarball is for ${{ matrix.target }}
+        run: ls pack/tsnet-node-${{ matrix.target }}-*.tgz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pack-${{ matrix.target }}
+          path: pack/*.tgz
+          retention-days: 7
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Publish (platform packages first, then tsnet-node)
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -eu
+          flags="--access public"
+          if [ "$DRY_RUN" = "true" ]; then flags="$flags --dry-run"; fi
+          for t in linux-x64 linux-arm64 darwin-arm64 darwin-x64; do
+            npm publish artifacts/pack-$t/tsnet-node-$t-*.tgz $flags
+          done
+          npm publish artifacts/pack-linux-x64/tsnet-node-[0-9]*.tgz $flags

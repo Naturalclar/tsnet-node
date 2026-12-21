@@ -93,6 +93,15 @@ Nothing is published yet.
 - M4 real tailnet check on the Mac mini (auth key handled by the owner only)
 - M5 if needed: replace koffi with an N-API addon
 
+## Publishing to npm
+
+Versions live in `package.json` and every `npm/*/package.json`; bump them together. The
+`release` workflow (Actions tab, run by hand) builds and tests each platform package on its
+own runner, then publishes the four `tsnet-node-<os>-<cpu>` packages and `tsnet-node`. It
+does a dry run unless `dry_run` is unticked, and needs an npm token with publish rights in
+the `NPM_TOKEN` repository secret. The published packages hold the compiled `dist/` and
+the native library, so their code is public even while this repository is private.
+
 ## License
 
 BSD-3-Clause (see `LICENSE`). The bundled libtailscale code in `go/` is Tailscale's, also BSD-3-Clause (see `go/LICENSE.libtailscale`); both files ship in the platform packages.
