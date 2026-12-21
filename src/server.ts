@@ -176,6 +176,7 @@ export class TsnetServer {
     const err = Buffer.alloc(1024);
     const connected = callAsync(c.dialOp, this.sd, network, addr, id, out, err, err.length).then((rc) => {
       if (rc !== 0) throw new TsnetError("dial", cstr(err));
+      if (process.env.TSNET_NODE_DEBUG) console.error(`DBGJS dial ${addr} fd=${out[0]}`);
       return new net.Socket({ fd: out[0], readable: true, writable: true });
     });
     if (!signal) return connected;

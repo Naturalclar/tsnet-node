@@ -292,7 +292,8 @@ func serveListener(s *server, ln net.Listener, listenerOut *C.int) C.int {
 		//
 		// TODO: would using os.NewFile avoid a locked up thread?
 		var buf [256]byte
-		syscall.Read(sp, buf[:])
+		n, err := syscall.Read(sp, buf[:])
+		dbg("listener fdC=%d sp=%d ln=%v read returned n=%d err=%v -> cleanup", fdC, sp, ln.Addr(), n, err)
 		cleanup()
 	}()
 	go func() {
@@ -324,6 +325,7 @@ func serveListener(s *server, ln net.Listener, listenerOut *C.int) C.int {
 
 			rights := syscall.UnixRights(int(connFd))
 			err = syscall.Sendmsg(sp, addrRec[:], rights, nil, 0)
+			dbg("listener fdC=%d sp=%d sent connFd=%d ln=%v err=%v", fdC, sp, connFd, ln.Addr(), err)
 			if err != nil {
 				// a failed sendmsg delivered nothing (sp being closed is
 				// handled by the read goroutine above)
@@ -339,6 +341,14 @@ func serveListener(s *server, ln net.Listener, listenerOut *C.int) C.int {
 
 	*listenerOut = fdC
 	return 0
+}
+
+var dbgOn = os.Getenv("TSNET_NODE_DEBUG") != ""
+
+func dbg(format string, args ...any) {
+	if dbgOn {
+		fmt.Fprintf(os.Stderr, "DBG %s "+format+"\n", append([]any{time.Now().Format("15:04:05.000000")}, args...)...)
+	}
 }
 
 //export TsnetAccept
@@ -414,6 +424,7 @@ func TsnetAccept(listenerFd C.int, connOut *C.int) C.int {
 	ln.mu.Unlock()
 
 	*connOut = fd
+	dbg("accept listenerFd=%d got fd=%d addr=%s", listenerFd, fd, data[:addrLen])
 
 	return 0
 }
@@ -454,10 +465,12 @@ func newConn(s *server, netConn net.Conn, connOut *C.int) error {
 	// can return a reused fd number. Wait for both copy directions.
 	var copies sync.WaitGroup
 	copies.Add(2)
+	dbg("newConn fdC=%d r=%d local=%v remote=%v", fdC, fds[1], netConn.LocalAddr(), netConn.RemoteAddr())
 	go func() {
 		defer copies.Done()
 		var b [1 << 16]byte
-		io.CopyBuffer(r, netConn, b[:])
+		n, err := io.CopyBuffer(r, netConn, b[:])
+		dbg("copy net->r done fdC=%d r=%d remote=%v n=%d err=%v", fdC, fds[1], netConn.RemoteAddr(), n, err)
 		syscall.Shutdown(int(r.Fd()), syscall.SHUT_WR)
 		if cr, ok := netConn.(interface{ CloseRead() error }); ok {
 			cr.CloseRead()
@@ -466,7 +479,8 @@ func newConn(s *server, netConn net.Conn, connOut *C.int) error {
 	go func() {
 		defer copies.Done()
 		var b [1 << 16]byte
-		io.CopyBuffer(netConn, r, b[:])
+		n, err := io.CopyBuffer(netConn, r, b[:])
+		dbg("copy r->net done fdC=%d r=%d remote=%v n=%d err=%v", fdC, fds[1], netConn.RemoteAddr(), n, err)
 		syscall.Shutdown(int(r.Fd()), syscall.SHUT_RD)
 		if cw, ok := netConn.(interface{ CloseWrite() error }); ok {
 			cw.CloseWrite()

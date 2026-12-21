@@ -37,6 +37,7 @@ export class TsnetListener implements AsyncIterable<AcceptedConn> {
     }
     if (rc !== 0) throw this.#closed ? new TsnetError("accept", "listener closed") : this.#errmsg("accept");
     const connFd = out[0];
+    if (process.env.TSNET_NODE_DEBUG) console.error(`DBGJS accept listener=${this.fd} conn=${connFd}`);
     const buf = Buffer.alloc(64);
     c.remoteAddr(this.fd, connFd, buf, buf.length);
     return { socket: new net.Socket({ fd: connFd, readable: true, writable: true }), remoteAddr: cstr(buf) };
@@ -72,9 +73,13 @@ export class TsnetListener implements AsyncIterable<AcceptedConn> {
   close(): void {
     if (this.#closed) return;
     this.#closed = true;
+    if (process.env.TSNET_NODE_DEBUG) console.error(`DBGJS listener close ${this.fd} pending=${!!this.#pending}`);
     c.shutdownFd(this.fd, SHUT_RDWR);
     const pending = this.#pending;
-    if (pending) void pending.catch(() => {}).finally(() => c.closeFd(this.fd));
+    if (pending) void pending.catch(() => {}).finally(() => {
+      if (process.env.TSNET_NODE_DEBUG) console.error(`DBGJS listener closeFd ${this.fd} (after pending)`);
+      c.closeFd(this.fd);
+    });
     else c.closeFd(this.fd);
   }
 }
