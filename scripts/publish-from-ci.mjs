@@ -30,7 +30,7 @@ const run = runs.find((r) => r.status === "completed" && r.conclusion === "succe
 if (!run) throw new Error(`no green CI run for ${tag} yet: ${JSON.stringify(runs)}`);
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), `tsnet-node-${version}-`));
-sh("gh", ["run", "download", String(run.databaseId), "--dir", dir], { stdio: "inherit" });
+execFileSync("gh", ["run", "download", String(run.databaseId), "--dir", dir], { cwd: root, stdio: "inherit" });
 const tarballs = fs
   .readdirSync(dir, { recursive: true })
   .filter((f) => f.endsWith(".tgz"))
