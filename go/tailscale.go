@@ -336,6 +336,12 @@ func serveListener(s *server, ln net.Listener, listenerOut *C.int) C.int {
 			var addrRec [listenAddrLen]byte
 			copy(addrRec[:], ip)
 
+			// tsnet-node: keep our copy open until C has received it (see
+			// listener.sent). Queue it before sending, so TsnetAccept can
+			// never take the record before the copy is queued.
+			listener.mu.Lock()
+			listener.sent = append(listener.sent, int(connFd))
+			listener.mu.Unlock()
 			rights := syscall.UnixRights(int(connFd))
 			err = syscall.Sendmsg(sp, addrRec[:], rights, nil, 0)
 			dbg("listener fdC=%d sp=%d sent connFd=%d ln=%v err=%v", fdC, sp, connFd, ln.Addr(), err)
@@ -346,14 +352,17 @@ func serveListener(s *server, ln net.Listener, listenerOut *C.int) C.int {
 					s.s.Logf("libtailscale.accept: sendmsg failed: %v", err)
 				}
 				netConn.Close()
-				syscall.Close(int(connFd))
+				listener.mu.Lock()
+				for i := len(listener.sent) - 1; i >= 0; i-- {
+					if listener.sent[i] == int(connFd) {
+						listener.sent = append(listener.sent[:i], listener.sent[i+1:]...)
+						syscall.Close(int(connFd))
+						break
+					}
+				}
+				listener.mu.Unlock()
 				continue
 			}
-			// tsnet-node: keep our copy open until C has received it (see
-			// listener.sent).
-			listener.mu.Lock()
-			listener.sent = append(listener.sent, int(connFd))
-			listener.mu.Unlock()
 		}
 	}()
 
@@ -480,12 +489,10 @@ func newConn(s *server, netConn net.Conn, connOut *C.int) error {
 		}
 		conns.mu.Unlock()
 
-		if !inCleanup {
-			dbg("connCleanup SKIP (map mismatch) fdC=%d r=%d", fdC, fds[1])
-			return
-		}
-
-		dbg("connCleanup close r=%d fdC=%d", fds[1], fdC)
+		// tsnet-node: always release this conn. The map entry may already
+		// belong to a newer conn that reused the fdC number, but r and
+		// netConn are ours either way, and this runs once per conn.
+		dbg("connCleanup close r=%d fdC=%d inMap=%v", fds[1], fdC, inCleanup)
 		r.Close()
 		netConn.Close()
 	}
