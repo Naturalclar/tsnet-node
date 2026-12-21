@@ -6,3 +6,4 @@ npm/*/libtailscale.*
 npm/*/LICENSE.libtailscale
 dist/
 pack/
+npm/*/LICENSE

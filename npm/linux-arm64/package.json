@@ -5,5 +5,5 @@
   "license": "BSD-3-Clause",
   "os": ["linux"],
   "cpu": ["arm64"],
-  "files": ["libtailscale.so", "LICENSE.libtailscale"]
+  "files": ["libtailscale.so", "LICENSE", "LICENSE.libtailscale"]
 }
