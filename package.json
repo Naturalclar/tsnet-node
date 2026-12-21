@@ -1,6 +1,6 @@
 {
   "name": "tsnet-node",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "private": true,
   "description": "Tailscale tsnet for Node.js / TypeScript, via libtailscale",
   "license": "BSD-3-Clause",
