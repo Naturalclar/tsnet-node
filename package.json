@@ -27,7 +27,8 @@
     "build:ts": "tsc -p tsconfig.build.json",
     "pack": "node scripts/pack.mjs",
     "smoke": "node scripts/smoke.mjs",
-    "release": "release-it"
+    "release": "release-it",
+    "release:publish": "node scripts/publish-from-ci.mjs"
   },
   "dependencies": {
     "koffi": "^2.16.4",

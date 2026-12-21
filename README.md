@@ -95,15 +95,28 @@ Nothing is published yet.
 
 ## Releasing
 
-Releases use [release-it](https://github.com/release-it/release-it) through the `release`
-workflow (Actions tab, run by hand). Pick `patch`, `minor` or `major`; release-it bumps
+Versions are managed with [release-it](https://github.com/release-it/release-it). It bumps
 `package.json` and every `npm/*/package.json` together, commits `Release vX.Y.Z` to main,
-tags it and creates the GitHub release with notes from the commit log. The workflow then
-builds and tests each platform package on its own runner and publishes the four
-`tsnet-node-<os>-<cpu>` packages and `tsnet-node` to npm. `dry_run` is ticked by default
-and changes nothing. A real run needs an npm token with publish rights in the `NPM_TOKEN`
-repository secret. The published packages hold the compiled `dist/` and the native
-library, so their code is public even while this repository is private.
+tags it and creates the GitHub release with notes from the commit log. npm publishing is a
+separate step, because each platform package has to be built on its own OS.
+
+From a laptop (main checked out and clean, `gh` and `npm` signed in):
+
+```sh
+GITHUB_TOKEN=$(gh auth token) npm run release -- minor   # 0.0.0 -> 0.1.0, pushes the commit and tag
+# wait for CI on the release commit to pass on all four runners
+npm run release:publish -- --dry-run                     # downloads that run's tarballs, checks them
+npm run release:publish                                   # publishes the 4 platform packages, then tsnet-node
+```
+
+npm asks for a one-time password per package if your account uses 2FA for publishing;
+`--otp=123456` passes one code to all five while it is still valid.
+
+The `release` workflow (Actions tab, run by hand) does the same in CI with the `NPM_TOKEN`
+repository secret; `dry_run` is ticked by default and changes nothing.
+
+The published packages hold the compiled `dist/` and the native library, so their code is
+public even while this repository is private.
 
 ## License
 
