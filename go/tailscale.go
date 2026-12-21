@@ -70,6 +70,12 @@ type listener struct {
 	// m maps the fd number C holds for an accepted connection (not our
 	// sender-side number; recvmsg installs a new one) to its remote IP.
 	m map[C.int]string
+	// sent holds our copies of connection fds that went out through fd and
+	// may not have been received yet, oldest first. tsnet-node: closing our
+	// copy while the fd is still in flight makes macOS report EOF on the
+	// received socket, so each copy stays open until TsnetAccept has taken
+	// one record, and the rest are closed when the listener is torn down.
+	sent []int
 }
 
 // listenAddrLen is the size of the fixed-size, NUL-padded record that
@@ -282,6 +288,12 @@ func serveListener(s *server, ln net.Listener, listenerOut *C.int) C.int {
 			syscall.Close(sp)
 		}
 		listeners.mu.Unlock()
+		listener.mu.Lock()
+		for _, fd := range listener.sent {
+			syscall.Close(fd)
+		}
+		listener.sent = nil
+		listener.mu.Unlock()
 
 		ln.Close()
 	}
@@ -322,6 +334,12 @@ func serveListener(s *server, ln net.Listener, listenerOut *C.int) C.int {
 			var addrRec [listenAddrLen]byte
 			copy(addrRec[:], ip)
 
+			// tsnet-node: keep our copy open until C has received it (see
+			// listener.sent). Queue it before sending, so TsnetAccept can
+			// never take the record before the copy is queued.
+			listener.mu.Lock()
+			listener.sent = append(listener.sent, int(connFd))
+			listener.mu.Unlock()
 			rights := syscall.UnixRights(int(connFd))
 			err = syscall.Sendmsg(sp, addrRec[:], rights, nil, 0)
 			if err != nil {
@@ -331,9 +349,17 @@ func serveListener(s *server, ln net.Listener, listenerOut *C.int) C.int {
 					s.s.Logf("libtailscale.accept: sendmsg failed: %v", err)
 				}
 				netConn.Close()
+				listener.mu.Lock()
+				for i := len(listener.sent) - 1; i >= 0; i-- {
+					if listener.sent[i] == int(connFd) {
+						listener.sent = append(listener.sent[:i], listener.sent[i+1:]...)
+						syscall.Close(int(connFd))
+						break
+					}
+				}
+				listener.mu.Unlock()
+				continue
 			}
-
-			syscall.Close(int(connFd)) // now owned by recvmsg
 		}
 	}()
 
@@ -411,7 +437,15 @@ func TsnetAccept(listenerFd C.int, connOut *C.int) C.int {
 	}
 	ln.mu.Lock()
 	ln.m[fd] = string(data[:addrLen])
+	// One record received, so the oldest copy we still hold has arrived.
+	ours := -1
+	if len(ln.sent) > 0 {
+		ours, ln.sent = ln.sent[0], ln.sent[1:]
+	}
 	ln.mu.Unlock()
+	if ours >= 0 {
+		syscall.Close(ours)
+	}
 
 	*connOut = fd
 
@@ -435,18 +469,15 @@ func newConn(s *server, netConn net.Conn, connOut *C.int) error {
 	conns.mu.Unlock()
 
 	connCleanup := func() {
-		var inCleanup bool
 		conns.mu.Lock()
 		if tsConn, ok := conns.m[fdC]; ok && tsConn.c == netConn {
 			delete(conns.m, fdC)
-			inCleanup = true
 		}
 		conns.mu.Unlock()
 
-		if !inCleanup {
-			return
-		}
-
+		// tsnet-node: always release this conn. The map entry may already
+		// belong to a newer conn that reused the fdC number, but r and
+		// netConn are ours either way, and this runs once per conn.
 		r.Close()
 		netConn.Close()
 	}
