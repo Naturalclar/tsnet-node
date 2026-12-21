@@ -27,3 +27,9 @@ jobs:
       - run: npm run build
       - run: npm run typecheck
       - run: npm test
+      - run: npm run pack
+      - name: Install the packed tarballs and bring a node up
+        run: |
+          test/fakecontrol/fakecontrol > fc.url &
+          sleep 2
+          CONTROL_URL=$(head -1 fc.url) npm run smoke

@@ -183,3 +183,26 @@ func TsnetLogPipe(sd C.int, fdOut *C.int) C.int {
 func TsnetSetNoLogsNoSupport() {
 	envknob.SetNoLogsNoSupport()
 }
+
+func (s *server) cancelUps() {
+	s.upMu.Lock()
+	cancels := s.upCancels
+	s.upCancels = nil
+	s.upMu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
+}
+
+// TsnetCancelUp makes pending TsnetUp calls on this server return with an error.
+// The server keeps running; call TsnetClose to stop it.
+//
+//export TsnetCancelUp
+func TsnetCancelUp(sd C.int) C.int {
+	s := getServer(sd)
+	if s == nil {
+		return C.EBADF
+	}
+	s.cancelUps()
+	return 0
+}

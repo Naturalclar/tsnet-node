@@ -5,7 +5,10 @@
   "description": "Tailscale tsnet for Node.js / TypeScript, via libtailscale",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
   },
   "engines": {
     "node": ">=22.18"
@@ -19,13 +22,21 @@
     "build:fakecontrol": "cd test/fakecontrol && go build -o fakecontrol .",
     "build": "npm run build:go && npm run build:fakecontrol",
     "typecheck": "tsc --noEmit",
-    "test": "TS_NO_LOGS_NO_SUPPORT=true node --test --test-concurrency=1 test/*.test.ts"
+    "test": "TS_NO_LOGS_NO_SUPPORT=true node --test --test-concurrency=1 test/*.test.ts",
+    "build:ts": "tsc -p tsconfig.build.json",
+    "pack": "node scripts/pack.mjs",
+    "smoke": "node scripts/smoke.mjs"
   },
   "dependencies": {
-    "koffi": "^2.16.4"
+    "koffi": "^2.16.4",
+    "undici": "^7.30.5"
   },
   "devDependencies": {
     "@types/node": "^22.20.8",
     "typescript": "^5.9.3"
-  }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ]
 }

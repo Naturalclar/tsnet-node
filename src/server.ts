@@ -1,5 +1,8 @@
+import http from "node:http";
 import net from "node:net";
 import readline from "node:readline";
+import tls from "node:tls";
+import { Agent, fetch as undiciFetch, type RequestInfo, type RequestInit, type Response } from "undici";
 import { c, callAsync, cstr, takeCString } from "./native.ts";
 import { TsnetError } from "./errors.ts";
 import { TsnetListener } from "./listener.ts";
@@ -55,6 +58,8 @@ type Network = "tcp" | "tcp4" | "tcp6" | "udp" | "udp4" | "udp6";
 export class TsnetServer {
   readonly sd: number;
   #closed = false;
+  #closing?: Promise<void>;
+  #dispatcher?: Agent;
   #logSocket?: net.Socket;
   #loopback?: { addr: string; proxyCred: string; localAPICred: string };
 
@@ -104,9 +109,22 @@ export class TsnetServer {
     return new TsnetError(op, cstr(buf));
   }
 
-  /** Connect and wait until the node is usable (tsnet.Server.Up). Abort with close(). */
-  async up(): Promise<void> {
-    if ((await callAsync(c.up, this.sd)) !== 0) throw this.error("up");
+  /**
+   * Connect and wait until the node is usable (tsnet.Server.Up). Aborting `signal`
+   * stops waiting and rejects with its reason; the server stays open (call close()).
+   */
+  async up(opts: { signal?: AbortSignal } = {}): Promise<void> {
+    const { signal } = opts;
+    signal?.throwIfAborted();
+    const onAbort = () => void c.cancelUp(this.sd);
+    signal?.addEventListener("abort", onAbort, { once: true });
+    try {
+      const rc = await callAsync(c.up, this.sd);
+      if (signal?.aborted) throw signal.reason;
+      if (rc !== 0) throw this.error("up");
+    } finally {
+      signal?.removeEventListener("abort", onAbort);
+    }
   }
 
   tailscaleIPs(): string[] {
@@ -131,11 +149,83 @@ export class TsnetServer {
     return new TsnetListener(out[0], (op) => this.error(op));
   }
 
-  /** Dial an address on the tailnet; resolves to an ordinary net.Socket. */
-  async dial(network: Network, addr: string): Promise<net.Socket> {
+  /**
+   * Dial an address on the tailnet; resolves to an ordinary net.Socket. Hostnames are
+   * resolved with MagicDNS. Aborting `signal` rejects at once; a connection that
+   * arrives after that is closed.
+   */
+  async dial(network: Network, addr: string, opts: { signal?: AbortSignal } = {}): Promise<net.Socket> {
+    const { signal } = opts;
+    signal?.throwIfAborted();
     const out = [0];
-    if ((await callAsync(c.dial, this.sd, network, addr, out)) !== 0) throw this.error("dial");
-    return new net.Socket({ fd: out[0], readable: true, writable: true });
+    const connected = callAsync(c.dial, this.sd, network, addr, out).then((rc) => {
+      if (rc !== 0) throw this.error("dial");
+      return new net.Socket({ fd: out[0], readable: true, writable: true });
+    });
+    if (!signal) return connected;
+    return new Promise<net.Socket>((resolve, reject) => {
+      const onAbort = () => {
+        reject(signal.reason);
+        connected.then((s) => s.destroy(), () => {});
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+      connected.then(
+        (s) => {
+          signal.removeEventListener("abort", onAbort);
+          if (signal.aborted) s.destroy();
+          else resolve(s);
+        },
+        (e) => {
+          signal.removeEventListener("abort", onAbort);
+          reject(e);
+        },
+      );
+    });
+  }
+
+  /**
+   * An undici dispatcher whose connections go over the tailnet (http and https).
+   * Use with undici's own fetch/request, or just call `ts.fetch`.
+   */
+  dispatcher(): Agent {
+    this.#dispatcher ??= new Agent({
+      connect: (opts, cb) => {
+        const host = String(opts.hostname).replace(/^\[|\]$/g, "");
+        const https = opts.protocol === "https:";
+        const port = opts.port ? Number(opts.port) : https ? 443 : 80;
+        this.dial("tcp", net.isIPv6(host) ? `[${host}]:${port}` : `${host}:${port}`).then(
+          (sock) => {
+            if (!https) return cb(null, sock);
+            const t = tls.connect({ socket: sock, servername: opts.servername || host, ALPNProtocols: ["http/1.1"] });
+            t.once("secureConnect", () => cb(null, t));
+            t.once("error", (e) => cb(e, null));
+          },
+          (e) => cb(e, null),
+        );
+      },
+    });
+    return this.#dispatcher;
+  }
+
+  /** fetch() whose connections go over the tailnet, e.g. `ts.fetch("http://my-host/mcp")`. */
+  fetch = (input: RequestInfo, init: RequestInit = {}): Promise<Response> =>
+    undiciFetch(input, { ...init, dispatcher: this.dispatcher() });
+
+  /** An http.Agent for node:http clients: `http.get(url, { agent: ts.httpAgent() })`. */
+  httpAgent(options: http.AgentOptions = { keepAlive: true }): http.Agent {
+    const server = this;
+    return new (class TsnetHttpAgent extends http.Agent {
+      createConnection(
+        opts: http.ClientRequestArgs,
+        cb?: (err: Error | null, stream: import("node:stream").Duplex) => void,
+      ): undefined {
+        server.dial("tcp", `${opts.host}:${opts.port ?? 80}`).then(
+          (s) => cb?.(null, s),
+          (e) => cb?.(e, undefined as never),
+        );
+        return undefined;
+      }
+    })(options);
   }
 
   /** http(s).request option: `{ createConnection: ts.createConnection }`. */
@@ -180,14 +270,26 @@ export class TsnetServer {
     return this.localAPI("status");
   }
 
-  close(): void {
-    if (this.#closed) return;
-    this.#closed = true;
-    c.close(this.sd);
-    this.#logSocket?.destroy();
+  /** Shut the node down (tsnet.Server.Close). Safe to call more than once. */
+  close(): Promise<void> {
+    if (!this.#closing) {
+      this.#closed = true;
+      this.#closing = (async () => {
+        const dispatcher = this.#dispatcher;
+        this.#dispatcher = undefined;
+        await dispatcher?.destroy().catch(() => {});
+        await callAsync(c.close, this.sd);
+        this.#logSocket?.destroy();
+      })();
+    }
+    return this.#closing;
   }
 
-  [Symbol.dispose](): void {
-    this.close();
+  get closed(): boolean {
+    return this.#closed;
+  }
+
+  [Symbol.asyncDispose](): Promise<void> {
+    return this.close();
   }
 }

@@ -39,9 +39,8 @@ before(async () => {
   await Promise.all([a.up(), b.up()]);
 });
 
-after(() => {
-  a?.close();
-  b?.close();
+after(async () => {
+  await Promise.all([a?.close(), b?.close()]);
   control?.kill();
 });
 
@@ -177,7 +176,7 @@ test("close() shuts down a node that only whois() started", async () => {
   // time out while the path between the nodes is still being set up (seen on
   // macOS CI), so keep probing until it answers.
   await waitFor(async () => ((await probe(b, `${ip}:9`)) === "refused" ? true : undefined), 30_000);
-  c.close();
+  await c.close();
   // Once closed, nothing answers: the dial just hangs.
   assert.equal(await probe(b, `${ip}:9`), "no answer");
 });
@@ -199,9 +198,77 @@ test("a logger that throws doesn't crash the process", async () => {
     await new Promise((r) => setTimeout(r, 50));
     assert.ok(warnings.some((w) => w.includes("logger threw: boom")));
   } finally {
-    s.close();
+    await s.close();
     process.off("warning", onWarning);
   }
+});
+
+test("fetch over the tailnet by MagicDNS name, streaming the body", async () => {
+  const ln = a.listen("tcp", ":8080");
+  const server = http.createServer((req, res) => {
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    res.write("data: one\n\n");
+    setTimeout(() => res.end("data: two\n\n"), 50);
+  });
+  ln.attach(server);
+  try {
+    const res = await b.fetch("http://node-a:8080/mcp", { method: "POST", body: "{}" });
+    assert.equal(res.status, 200);
+    const chunks: string[] = [];
+    const decoder = new TextDecoder();
+    for await (const chunk of res.body!) chunks.push(decoder.decode(chunk));
+    assert.equal(chunks.join(""), "data: one\n\ndata: two\n\n");
+  } finally {
+    ln.close();
+    server.close();
+  }
+});
+
+test("httpAgent sends node:http requests over the tailnet", async () => {
+  const ln = a.listen("tcp", ":8081");
+  const server = http.createServer((req, res) => res.end(`hi ${req.url}`));
+  ln.attach(server);
+  const agent = b.httpAgent();
+  try {
+    for (const path of ["/1", "/2"]) {
+      const body = await new Promise<string>((resolve, reject) => {
+        http
+          .get({ host: "node-a", port: 8081, path, agent }, (res) => {
+            let d = "";
+            res.setEncoding("utf8").on("data", (x) => (d += x)).on("end", () => resolve(d));
+          })
+          .on("error", reject);
+      });
+      assert.equal(body, `hi ${path}`);
+    }
+  } finally {
+    agent.destroy();
+    ln.close();
+    server.close();
+  }
+});
+
+test("dial honours an AbortSignal", async () => {
+  await assert.rejects(b.dial("tcp", `${a.tailscaleIPs()[0]}:80`, { signal: AbortSignal.abort() }), {
+    name: "AbortError",
+  });
+  // Aborting while the dial is still in flight rejects at once, and the
+  // connection that arrives afterwards is closed rather than leaked.
+  const ac = new AbortController();
+  const pending = b.dial("tcp", `${a.tailscaleIPs()[0]}:80`, { signal: ac.signal });
+  ac.abort();
+  await assert.rejects(pending, { name: "AbortError" });
+});
+
+test("up() honours an AbortSignal", async () => {
+  // Nothing listens on port 1, so up() would keep retrying.
+  const s = new TsnetServer({ controlURL: "http://127.0.0.1:1", hostname: "node-e", dir: tmp("tsnet-e-"), logFd: -1 });
+  const started = Date.now();
+  await assert.rejects(s.up({ signal: AbortSignal.timeout(500) }), { name: "TimeoutError" });
+  assert.ok(Date.now() - started < 3_000);
+  await s.close();
+  await s.close(); // a second close is a no-op
+  assert.ok(s.closed);
 });
 
 async function waitFor<T>(fn: () => T | undefined | Promise<T | undefined>, ms = 5_000): Promise<T> {
