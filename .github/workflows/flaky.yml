@@ -27,14 +27,14 @@ jobs:
         run: |
           mkdir -p logs; fails=0
           for i in $(seq 1 20); do
-            TSNET_NODE_DEBUG=1 TS_NO_LOGS_NO_SUPPORT=true node --test --test-concurrency=1 test/e2e.test.ts > logs/run-$i.log 2>&1 || { fails=$((fails+1)); echo "run $i FAILED"; grep -E "^not ok" logs/run-$i.log; }
+            TSNET_NODE_DEBUG=1 TS_NO_LOGS_NO_SUPPORT=true perl -e 'alarm 150; exec @ARGV' node --test --test-concurrency=1 --test-timeout=40000 test/e2e.test.ts > logs/run-$i.log 2>&1 || { fails=$((fails+1)); echo "run $i FAILED"; grep -E "^not ok" logs/run-$i.log; }
           done
           echo "failed runs: $fails / 20"
       - name: Show failing runs
         if: always()
         run: |
           for f in logs/*.log; do
-            if grep -q "^# fail [1-9]" "$f"; then echo "=== $f"; cat "$f" | grep -v "logger threw" | tail -400; fi
+            if ! grep -q "^# fail 0" "$f"; then echo "=== $f"; cat "$f" | grep -v "logger threw" | tail -400; fi
           done
       - uses: actions/upload-artifact@v4
         if: always()
