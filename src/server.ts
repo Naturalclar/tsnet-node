@@ -16,11 +16,13 @@ export interface TsnetOptions {
   advertiseTags?: string[];
   /**
    * Receives tsnet's log lines. kind "user" is tsnet.Server.UserLogf (e.g. the
-   * interactive login URL); "debug" is the backend's detailed Logf.
-   * Without a logger (and without logFd) all logs are dropped.
+   * interactive login URL); "debug" is the backend's detailed Logf. Lines are
+   * dropped if the event loop falls far behind. Errors thrown here are reported
+   * with process.emitWarning, not rethrown.
+   * Default: "user" lines go to stderr, "debug" lines are dropped.
    */
   logger?: (line: string, kind: "user" | "debug") => void;
-  /** fd to write Go logs to instead of `logger`; -1 discards them. */
+  /** fd to write all Go logs to instead of `logger`; -1 discards them all. */
   logFd?: number;
 }
 
@@ -29,13 +31,19 @@ export interface TsnetOptions {
  * like TS_NO_LOGS_NO_SUPPORT=true. Process-wide; call before up(). Tailscale
  * support can't see this node's logs afterwards.
  */
+const defaultLogger = (line: string, kind: "user" | "debug") => {
+  if (kind === "user") process.stderr.write(`tsnet: ${line}\n`);
+};
+
 export function disableLogUpload(): void {
   c.setNoLogsNoSupport();
 }
 
 /** apitype.WhoIsResponse, trimmed to the fields most callers need. */
 export interface WhoIsResult {
-  node: { ID: number; Name: string; Addresses: string[]; Tags?: string[]; [k: string]: unknown };
+  // Use StableID to identify a node: ID is an int64 in Go and loses precision above 2^53 in JS.
+  node: { ID: number; StableID: string; Name: string; Addresses: string[]; Tags?: string[]; [k: string]: unknown };
+  // UserProfile.ID is also an int64; compare users by LoginName.
   userProfile: { ID: number; LoginName: string; DisplayName: string; [k: string]: unknown };
   capMap?: Record<string, unknown[]>;
   raw: unknown;
@@ -52,6 +60,16 @@ export class TsnetServer {
 
   constructor(opts: TsnetOptions = {}) {
     this.sd = c.new();
+    try {
+      this.#configure(opts);
+    } catch (e) {
+      c.close(this.sd); // don't leave the Go-side server behind
+      this.#logSocket?.destroy();
+      throw e;
+    }
+  }
+
+  #configure(opts: TsnetOptions): void {
     const set = (rc: number, op: string) => {
       if (rc !== 0) throw this.error(op);
     };
@@ -61,18 +79,22 @@ export class TsnetServer {
     if (opts.controlURL) set(c.setControlURL(this.sd, opts.controlURL), "set_control_url");
     if (opts.ephemeral) set(c.setEphemeral(this.sd, 1), "set_ephemeral");
     if (opts.advertiseTags?.length) set(c.setAdvertiseTags(this.sd, opts.advertiseTags.join(",")), "set_advertise_tags");
-    if (opts.logger && opts.logFd === undefined) {
-      const out = [0];
-      set(c.logPipe(this.sd, out), "log_pipe");
-      this.#logSocket = new net.Socket({ fd: out[0], readable: true, writable: false });
-      this.#logSocket.unref();
-      const logger = opts.logger;
-      readline.createInterface({ input: this.#logSocket }).on("line", (l) => {
-        logger(l.slice(2), l.startsWith("U ") ? "user" : "debug");
-      });
-    } else {
-      set(c.setLogFd(this.sd, opts.logFd ?? -1), "set_logfd");
+    if (opts.logFd !== undefined) {
+      set(c.setLogFd(this.sd, opts.logFd), "set_logfd");
+      return;
     }
+    const out = [0];
+    set(c.logPipe(this.sd, out), "log_pipe");
+    this.#logSocket = new net.Socket({ fd: out[0], readable: true, writable: false });
+    this.#logSocket.unref();
+    const logger = opts.logger ?? defaultLogger;
+    readline.createInterface({ input: this.#logSocket }).on("line", (l) => {
+      try {
+        logger(l.slice(2), l.startsWith("U ") ? "user" : "debug");
+      } catch (e) {
+        process.emitWarning(`tsnet-node: logger threw: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    });
   }
 
   /** Build a TsnetError carrying the library's last error message. */

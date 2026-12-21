@@ -39,7 +39,9 @@ await ts.whois("100.64.0.3");
 
 By default tsnet uploads its logs to Tailscale's log service like `tailscaled` does.
 `disableLogUpload()` turns that off for the whole process (Tailscale support can't see
-those logs afterwards). Without `logger` or `logFd`, log lines are dropped.
+those logs afterwards). Without `logger` or `logFd`, user-facing lines (such as the login URL)
+go to stderr and debug lines are dropped. Logging never blocks tsnet: if the event loop falls
+far behind, lines are dropped.
 
 Connections come back from Go as socketpair fds and are wrapped in ordinary
 `net.Socket`s, so data moves through Node's normal I/O. Only setup calls cross the FFI.

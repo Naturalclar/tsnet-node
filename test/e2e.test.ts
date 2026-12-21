@@ -163,3 +163,69 @@ test("logger receives tsnet's log lines", () => {
   assert.ok(logLines.some((l) => l.kind === "debug"));
   assert.ok(logLines.every((l) => !l.line.includes("\n")));
 });
+
+test("an invalid tag is rejected in the constructor", () => {
+  assert.throws(() => new TsnetServer({ controlURL, advertiseTags: ["agent-duet"] }), TsnetError);
+});
+
+test("close() shuts down a node that only whois() started", async () => {
+  const c = new TsnetServer({ controlURL, hostname: "node-c", dir: tmp("tsnet-c-"), logFd: -1 });
+  // No up(): whois starts the node through its LocalAPI client.
+  await c.whois(a.tailscaleIPs()[0]).catch(() => {});
+  const ip = await waitFor(() => peerIP(a, "node-c"));
+  // While node-c runs, its netstack refuses a closed port at once.
+  assert.equal(await probe(b, `${ip}:9`), "refused");
+  c.close();
+  // Once closed, nothing answers: the dial just hangs.
+  assert.equal(await probe(b, `${ip}:9`), "no answer");
+});
+
+test("a logger that throws doesn't crash the process", async () => {
+  const warnings: string[] = [];
+  const onWarning = (w: Error) => warnings.push(w.message);
+  process.on("warning", onWarning);
+  const s = new TsnetServer({
+    controlURL,
+    hostname: "node-d",
+    dir: tmp("tsnet-d-"),
+    logger: () => {
+      throw new Error("boom");
+    },
+  });
+  try {
+    await s.up();
+    await new Promise((r) => setTimeout(r, 50));
+    assert.ok(warnings.some((w) => w.includes("logger threw: boom")));
+  } finally {
+    s.close();
+    process.off("warning", onWarning);
+  }
+});
+
+async function waitFor<T>(fn: () => T | undefined | Promise<T | undefined>, ms = 5_000): Promise<T> {
+  const end = Date.now() + ms;
+  for (;;) {
+    const v = await fn();
+    if (v !== undefined) return v;
+    if (Date.now() > end) throw new Error("timed out");
+    await new Promise((r) => setTimeout(r, 100));
+  }
+}
+
+async function peerIP(s: TsnetServer, host: string): Promise<string | undefined> {
+  const st = (await s.status()) as { Peer?: Record<string, { HostName: string; TailscaleIPs: string[] }> };
+  return Object.values(st.Peer ?? {}).find((p) => p.HostName === host)?.TailscaleIPs[0];
+}
+
+/** Dial with a short deadline: "refused" if the peer answered, "no answer" if it timed out. */
+async function probe(s: TsnetServer, addr: string): Promise<"connected" | "refused" | "no answer"> {
+  const timeout = new Promise<"no answer">((r) => setTimeout(() => r("no answer"), 3_000).unref());
+  const dial = s.dial("tcp", addr).then(
+    (sock) => {
+      sock.destroy();
+      return "connected" as const;
+    },
+    () => "refused" as const,
+  );
+  return Promise.race([dial, timeout]);
+}

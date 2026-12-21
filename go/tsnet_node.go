@@ -12,11 +12,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
 
 	"tailscale.com/envknob"
+	"tailscale.com/types/logger"
 )
 
 // TsnetSetAdvertiseTags sets tsnet.Server.AdvertiseTags from a comma-separated
@@ -51,6 +53,7 @@ func TsnetWhoIs(sd C.int, addr *C.char, jsonOut **C.char) C.int {
 		return C.EBADF
 	}
 	*jsonOut = nil
+	s.started = true // LocalClient starts the server
 	lc, err := s.s.LocalClient()
 	if err != nil {
 		return s.recErr(err)
@@ -66,7 +69,8 @@ func TsnetWhoIs(sd C.int, addr *C.char, jsonOut **C.char) C.int {
 		return s.recErr(err)
 	}
 	*jsonOut = C.CString(string(b))
-	return s.recErr(nil)
+	// Don't touch s.lastErr on success: a concurrent failing call may be about to read it.
+	return 0
 }
 
 // TsnetFree frees memory this library returned to the caller.
@@ -85,6 +89,7 @@ func TsnetListenTLS(sd C.int, network, addr *C.char, listenerOut *C.int) C.int {
 	if s == nil {
 		return C.EBADF
 	}
+	s.started = true // ListenTLS calls Up
 	ln, err := s.s.ListenTLS(C.GoString(network), C.GoString(addr))
 	if err != nil {
 		return s.recErr(err)
@@ -92,10 +97,18 @@ func TsnetListenTLS(sd C.int, network, addr *C.char, listenerOut *C.int) C.int {
 	return serveListener(s, ln, listenerOut)
 }
 
+// logLineMax caps one log line; longer lines are cut and end with "…".
+const logLineMax = 16 << 10
+
 // TsnetLogPipe routes this server's logs to a new socketpair and writes the
 // reading end to *fdOut. Each line starts with "D " (tsnet.Server.Logf, backend
 // detail) or "U " (tsnet.Server.UserLogf, e.g. the interactive login URL).
 // Call before the server starts.
+//
+// Log calls never block: lines go through a buffered channel to one writer
+// goroutine, and are dropped when the reader falls behind. tsnet logs while
+// holding its own locks, and the reader is Node's event loop, which may be
+// busy in a synchronous call into this library.
 //
 //export TsnetLogPipe
 func TsnetLogPipe(sd C.int, fdOut *C.int) C.int {
@@ -108,14 +121,57 @@ func TsnetLogPipe(sd C.int, fdOut *C.int) C.int {
 		return s.recErr(err)
 	}
 	w := fds[1]
-	write := func(prefix string) func(string, ...any) {
+	lines := make(chan []byte, 1024)
+	var (
+		mu     sync.Mutex
+		closed bool
+	)
+	clean := strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ")
+	emit := func(prefix string) logger.Logf {
 		return func(format string, args ...any) {
-			line := prefix + strings.ReplaceAll(fmt.Sprintf(format, args...), "\n", " ") + "\n"
-			syscall.Write(w, []byte(line)) // dropped once the reader closes
+			msg := clean.Replace(fmt.Sprintf(format, args...))
+			if len(msg) > logLineMax {
+				msg = msg[:logLineMax] + "…"
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if closed {
+				return
+			}
+			select {
+			case lines <- []byte(prefix + msg + "\n"):
+			default: // reader is behind; drop rather than block tsnet
+			}
 		}
 	}
-	s.s.Logf = write("D ")
-	s.s.UserLogf = write("U ")
+	go func() {
+		defer syscall.Close(w)
+		for b := range lines {
+			for len(b) > 0 {
+				n, err := syscall.Write(w, b)
+				if err == syscall.EINTR {
+					continue
+				}
+				if err != nil {
+					// Reader gone: drain the rest without writing.
+					for range lines {
+					}
+					return
+				}
+				b = b[n:]
+			}
+		}
+	}()
+	s.s.Logf = emit("D ")
+	s.s.UserLogf = emit("U ")
+	s.closeLogs = func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if !closed {
+			closed = true
+			close(lines)
+		}
+	}
 	*fdOut = C.int(fds[0])
 	return 0
 }
